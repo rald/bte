@@ -866,15 +866,15 @@ private:
             MenuItem it;
             it.label = "[U]ndo";          it.actionId = ACT_EDIT_UNDO;           it.accel = 'U'; editMenu.items.push_back(it);
             it.label = "[R]edo";          it.actionId = ACT_EDIT_REDO;           it.accel = 'R'; editMenu.items.push_back(it);
-            it.label = "Cu[t]";           it.actionId = ACT_EDIT_CUT;            it.accel = 'T'; editMenu.items.push_back(it);
+            it.label = "C[u]t";           it.actionId = ACT_EDIT_CUT;            it.accel = 'U'; editMenu.items.push_back(it);
             it.label = "[C]opy";          it.actionId = ACT_EDIT_COPY;           it.accel = 'C'; editMenu.items.push_back(it);
             it.label = "[P]aste";         it.actionId = ACT_EDIT_PASTE;          it.accel = 'P'; editMenu.items.push_back(it);
             it.label = "[D]el Line";      it.actionId = ACT_EDIT_DELETE;         it.accel = 'D'; editMenu.items.push_back(it);
             it.label = "Select A[l]l";    it.actionId = ACT_EDIT_SELECT_ALL;     it.accel = 'L'; editMenu.items.push_back(it);
             it.label = "[I]ndent";        it.actionId = ACT_EDIT_INDENT;         it.accel = 'I'; editMenu.items.push_back(it);
             it.label = "Unin[d]ent";      it.actionId = ACT_EDIT_UNINDENT;       it.accel = 'D'; editMenu.items.push_back(it);
-            it.label = "Tabs [t]o Spa";   it.actionId = ACT_EDIT_TABS_TO_SPACES; it.accel = 'O'; editMenu.items.push_back(it);
-            it.label = "Spaces [2] Tabs"; it.actionId = ACT_EDIT_SPACES_TO_TABS; it.accel = '2'; editMenu.items.push_back(it);
+            it.label = "[T]ab to Space";  it.actionId = ACT_EDIT_TABS_TO_SPACES; it.accel = 'T'; editMenu.items.push_back(it);
+            it.label = "[S]pace to Tab";  it.actionId = ACT_EDIT_SPACES_TO_TABS; it.accel = 'S'; editMenu.items.push_back(it);
         }
         menus.push_back(editMenu);
 
