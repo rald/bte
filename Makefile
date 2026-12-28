@@ -1,6 +1,6 @@
 CXX      = g++
 CXXFLAGS = -O2 -Wall -Wextra
-LDFLAGS  = -luser32 -lkernel32
+LDFLAGS  = -luser32 -lkernel32 -ladvapi32
 TARGET   = bte.exe
 SRC      = bte.cpp
 

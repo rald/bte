@@ -1943,7 +1943,138 @@ public:
     }
 };
 
+
+static std::string getExePath() {
+    char buf[MAX_PATH] = { 0 };
+    DWORD len = GetModuleFileNameA(NULL, buf, MAX_PATH);
+    return (len > 0) ? std::string(buf, len) : std::string();
+}
+
+static bool writeRegString(HKEY root, const char* subKey, const char* valueName, const std::string& data) {
+    HKEY hKey = NULL;
+    if (RegCreateKeyExA(root, subKey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, NULL) != ERROR_SUCCESS) {
+        return false;
+    }
+    LONG rc = RegSetValueExA(hKey, valueName, 0, REG_SZ,
+                             reinterpret_cast<const BYTE*>(data.c_str()),
+                             static_cast<DWORD>(data.size() + 1));
+    RegCloseKey(hKey);
+    return rc == ERROR_SUCCESS;
+}
+
+static bool deleteKeyRecursive(HKEY root, const char* subKey) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExA(root, subKey, 0, KEY_READ | KEY_WRITE, &hKey) != ERROR_SUCCESS) {
+        return false;
+    }
+
+    char childName[256];
+    DWORD childLen = 0;
+    while (true) {
+        childLen = sizeof(childName);
+        LONG rc = RegEnumKeyExA(hKey, 0, childName, &childLen, NULL, NULL, NULL, NULL);
+        if (rc == ERROR_NO_MORE_ITEMS) {
+            break;
+        }
+        if (rc != ERROR_SUCCESS) {
+            RegCloseKey(hKey);
+            return false;
+        }
+        std::string childPath = std::string(subKey) + "\\" + childName;
+        if (!deleteKeyRecursive(root, childPath.c_str())) {
+            RegCloseKey(hKey);
+            return false;
+        }
+    }
+
+    RegCloseKey(hKey);
+    return RegDeleteKeyA(root, subKey) == ERROR_SUCCESS;
+}
+
+static void deleteValueIfPresent(HKEY root, const char* subKey, const char* valueName) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExA(root, subKey, 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+        RegDeleteValueA(hKey, valueName);
+        RegCloseKey(hKey);
+    }
+}
+
+static bool registerBteApp(const std::vector<std::string>& exts) {
+    std::string exePath = getExePath();
+    if (exePath.empty()) return false;
+
+    const char* progId = "BTE.TextEditor";
+    std::string openCmd = "\"" + exePath + "\" \"%1\"";
+
+    writeRegString(HKEY_CURRENT_USER, "Software\\Classes\\BTE.TextEditor", NULL, "BTE Text Editor");
+    writeRegString(HKEY_CURRENT_USER, "Software\\Classes\\BTE.TextEditor\\DefaultIcon", NULL, exePath + ",0");
+    writeRegString(HKEY_CURRENT_USER, "Software\\Classes\\BTE.TextEditor\\shell\\open\\command", NULL, openCmd);
+
+    writeRegString(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\bte.exe", NULL, exePath);
+
+    writeRegString(HKEY_CURRENT_USER, "Software\\RegisteredApplications", "BTE", "Software\\BTE\\Capabilities");
+    writeRegString(HKEY_CURRENT_USER, "Software\\BTE\\Capabilities", "ApplicationName", "BTE Text Editor");
+    writeRegString(HKEY_CURRENT_USER, "Software\\BTE\\Capabilities", "ApplicationDescription", "Console text editor");
+
+    for (size_t i = 0; i < exts.size(); ++i) {
+        const std::string& ext = exts[i];
+        if (ext.empty() || ext[0] != '.') continue;
+        writeRegString(HKEY_CURRENT_USER, "Software\\BTE\\Capabilities\\FileAssociations", ext.c_str(), progId);
+        std::string openWithKey = "Software\\Classes\\" + ext + "\\OpenWithProgids";
+        writeRegString(HKEY_CURRENT_USER, openWithKey.c_str(), progId, "");
+    }
+    return true;
+}
+
+static bool unregisterBteApp(const std::vector<std::string>& exts) {
+    const char* progId = "BTE.TextEditor";
+
+    deleteKeyRecursive(HKEY_CURRENT_USER, "Software\\Classes\\BTE.TextEditor");
+    deleteKeyRecursive(HKEY_CURRENT_USER, "Software\\BTE");
+    deleteKeyRecursive(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\bte.exe");
+
+    deleteValueIfPresent(HKEY_CURRENT_USER, "Software\\RegisteredApplications", "BTE");
+
+    for (size_t i = 0; i < exts.size(); ++i) {
+        const std::string& ext = exts[i];
+        if (ext.empty() || ext[0] != '.') continue;
+        std::string openWithKey = "Software\\Classes\\" + ext + "\\OpenWithProgids";
+        deleteValueIfPresent(HKEY_CURRENT_USER, openWithKey.c_str(), progId);
+    }
+    return true;
+}
+
 int main(int argc, char* argv[]) {
+    if (argc >= 2 && std::strcmp(argv[1], "--register") == 0) {
+        std::vector<std::string> exts;
+        if (argc == 2) {
+            exts.push_back(".txt");
+            exts.push_back(".log");
+            exts.push_back(".cpp");
+            exts.push_back(".c");
+            exts.push_back(".h");
+        } else {
+            for (int i = 2; i < argc; ++i) exts.push_back(argv[i]);
+        }
+        bool ok = registerBteApp(exts);
+        std::printf("%s\n", ok ? "Registered BTE Text Editor." : "Registration failed.");
+        return ok ? 0 : 1;
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--unregister") == 0) {
+        std::vector<std::string> exts;
+        if (argc == 2) {
+            exts.push_back(".txt");
+            exts.push_back(".log");
+            exts.push_back(".cpp");
+            exts.push_back(".c");
+            exts.push_back(".h");
+        } else {
+            for (int i = 2; i < argc; ++i) exts.push_back(argv[i]);
+        }
+        bool ok = unregisterBteApp(exts);
+        std::printf("%s\n", ok ? "Unregistered BTE Text Editor." : "Unregister completed with warnings.");
+        return ok ? 0 : 1;
+    }
     Editor editor;
     return editor.run(argc, argv);
 }
