@@ -260,6 +260,49 @@ public:
         dirty = true;
     }
 
+    void indentLines(size_t startRow, size_t endRow, size_t& cursorRow, size_t& cursorCol, int spaces = 4) {
+        if (lines.empty() || spaces <= 0) return;
+        if (startRow >= lines.size()) startRow = lines.size() - 1;
+        if (endRow >= lines.size()) endRow = lines.size() - 1;
+        if (startRow > endRow) std::swap(startRow, endRow);
+        history.pushUndo(capture(cursorRow, cursorCol));
+        std::string pad(static_cast<size_t>(spaces), ' ');
+        for (size_t r = startRow; r <= endRow; ++r) {
+            lines[r].insert(0, pad);
+        }
+        cursorCol += static_cast<size_t>(spaces);
+        dirty = true;
+    }
+
+    size_t unindentLines(size_t startRow, size_t endRow, size_t& cursorRow, size_t& cursorCol, int spaces = 4) {
+        if (lines.empty() || spaces <= 0) return 0;
+        if (startRow >= lines.size()) startRow = lines.size() - 1;
+        if (endRow >= lines.size()) endRow = lines.size() - 1;
+        if (startRow > endRow) std::swap(startRow, endRow);
+        history.pushUndo(capture(cursorRow, cursorCol));
+        size_t changed = 0;
+        for (size_t r = startRow; r <= endRow; ++r) {
+            int rem = 0;
+            while (rem < spaces && !lines[r].empty() && lines[r][0] == ' ') {
+                lines[r].erase(0, 1);
+                rem++;
+            }
+            if (rem == 0 && !lines[r].empty() && lines[r][0] == '\t') {
+                lines[r].erase(0, 1);
+                rem = 1;
+            }
+            if (rem > 0) {
+                changed++;
+                if (r == cursorRow) {
+                    cursorCol = (cursorCol >= static_cast<size_t>(rem)) ? (cursorCol - static_cast<size_t>(rem)) : 0;
+                }
+            }
+        }
+        if (cursorCol > lines[cursorRow].size()) cursorCol = lines[cursorRow].size();
+        if (changed > 0) dirty = true;
+        return changed;
+    }
+
     std::string getRangeText(size_t r1, size_t c1, size_t r2, size_t c2) const {
         if (lines.empty()) return "";
         if (r1 > r2 || (r1 == r2 && c1 > c2)) {
@@ -717,6 +760,8 @@ private:
         ACT_EDIT_PASTE,
         ACT_EDIT_DELETE,
         ACT_EDIT_SELECT_ALL,
+        ACT_EDIT_INDENT,
+        ACT_EDIT_UNINDENT,
         ACT_SEARCH_FIND,
         ACT_SEARCH_NEXT,
         ACT_SEARCH_PREV,
@@ -790,6 +835,8 @@ private:
             it.label = "[P]aste";      it.actionId = ACT_EDIT_PASTE;      it.accel = 'P'; editMenu.items.push_back(it);
             it.label = "[D]el Line";   it.actionId = ACT_EDIT_DELETE;     it.accel = 'D'; editMenu.items.push_back(it);
             it.label = "Select A[l]l"; it.actionId = ACT_EDIT_SELECT_ALL; it.accel = 'L'; editMenu.items.push_back(it);
+            it.label = "[I]ndent";     it.actionId = ACT_EDIT_INDENT;     it.accel = 'I'; editMenu.items.push_back(it);
+            it.label = "Unin[d]ent";   it.actionId = ACT_EDIT_UNINDENT;   it.accel = 'D'; editMenu.items.push_back(it);
         }
         menus.push_back(editMenu);
 
@@ -857,6 +904,52 @@ private:
         if (row == r1) return col >= c1;
         if (row == r2) return col < c2;
         return true;
+    }
+
+    void indentSelectionOrLine() {
+        size_t r1 = cursorRow, c1 = cursorCol, r2 = cursorRow, c2 = cursorCol;
+        bool multi = false;
+        if (hasSelection) {
+            getNormalizedSelection(r1, c1, r2, c2);
+            if (r1 != r2 || c1 != c2) {
+                multi = true;
+                if (c2 == 0 && r2 > r1) r2--;
+            }
+        }
+        buffer.indentLines(r1, r2, cursorRow, cursorCol, 4);
+        if (multi) {
+            hasSelection = true;
+            selAnchorRow = r1;
+            selAnchorCol = 0;
+            cursorRow = r2;
+            cursorCol = buffer.getLine(r2).size();
+            setStatus("Indented selection.");
+        } else {
+            setStatus("Indented line.");
+        }
+    }
+
+    void unindentSelectionOrLine() {
+        size_t r1 = cursorRow, c1 = cursorCol, r2 = cursorRow, c2 = cursorCol;
+        bool multi = false;
+        if (hasSelection) {
+            getNormalizedSelection(r1, c1, r2, c2);
+            if (r1 != r2 || c1 != c2) {
+                multi = true;
+                if (c2 == 0 && r2 > r1) r2--;
+            }
+        }
+        size_t changed = buffer.unindentLines(r1, r2, cursorRow, cursorCol, 4);
+        if (multi) {
+            hasSelection = true;
+            selAnchorRow = r1;
+            selAnchorCol = 0;
+            cursorRow = r2;
+            cursorCol = buffer.getLine(r2).size();
+            setStatus(changed > 0 ? "Unindented selection." : "Nothing to unindent.");
+        } else {
+            setStatus(changed > 0 ? "Unindented line." : "Nothing to unindent.");
+        }
     }
 
     void deleteSelectionIfAny() {
@@ -1001,6 +1094,12 @@ private:
                     cursorCol = buffer.getLine(cursorRow).size();
                     setStatus("Selected all.");
                 }
+                break;
+            case ACT_EDIT_INDENT:
+                indentSelectionOrLine();
+                break;
+            case ACT_EDIT_UNINDENT:
+                unindentSelectionOrLine();
                 break;
             case ACT_SEARCH_FIND:
                 findDirection = DIR_DOWN;
@@ -1721,10 +1820,25 @@ private:
                 buffer.insertNewline(cursorRow, cursorCol);
                 break;
             case VK_TAB:
-                deleteSelectionIfAny();
-                for (int i = 0; i < 4; ++i) {
-                    buffer.insertChar(cursorRow, cursorCol, ' ');
-                    cursorCol++;
+                if (shiftPressed) {
+                    unindentSelectionOrLine();
+                } else if (hasSelection) {
+                    size_t r1, c1, r2, c2;
+                    getNormalizedSelection(r1, c1, r2, c2);
+                    if (r1 != r2 || c1 != c2) {
+                        indentSelectionOrLine();
+                    } else {
+                        deleteSelectionIfAny();
+                        for (int i = 0; i < 4; ++i) {
+                            buffer.insertChar(cursorRow, cursorCol, ' ');
+                            cursorCol++;
+                        }
+                    }
+                } else {
+                    for (int i = 0; i < 4; ++i) {
+                        buffer.insertChar(cursorRow, cursorCol, ' ');
+                        cursorCol++;
+                    }
                 }
                 break;
             default:
