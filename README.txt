@@ -10,7 +10,8 @@ Menu Accelerators: press bracketed letter inside an open menu
 Selection: Shift+Arrows/Home/End/PgUp/PgDn, Esc (Clear)
 Search/Replace: Interactive Find and Replace status bar prompts with Find [N]ext / Find [P]rev; selection-scoped Replace/Replace All supported
 Clipboard: Internal editor buffer only
-Indent/Unindent: Tab to indent selection, Shift+Tab to unindent (also in Edit menu)
+Indent/Unindent: Tab to indent selection, Shift+Tab to unindent (also in Edit menu; default: tabs, tab size 4)
+Edit Conversions: Tabs to Spaces and Spaces to Tabs in Edit menu (selection-scoped if active, otherwise whole buffer)
 Go To Line: Search menu -> [G]o To Line...
 Default App Registration:
   bte.exe --register [.ext ...]
