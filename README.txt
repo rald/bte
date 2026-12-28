@@ -11,3 +11,4 @@ Selection: Shift+Arrows/Home/End/PgUp/PgDn, Esc (Clear)
 Search/Replace: Interactive Find and Replace status bar prompts with Find [N]ext / Find [P]rev; selection-scoped Replace/Replace All supported
 Clipboard: Internal editor buffer only
 Indent/Unindent: Tab to indent selection, Shift+Tab to unindent (also in Edit menu)
+Go To Line: Search menu -> [G]o To Line...

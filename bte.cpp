@@ -743,6 +743,7 @@ private:
         MODE_PROMPT_REPLACE_WITH,
         MODE_PROMPT_REPLACE_ALL_FIND,
         MODE_PROMPT_REPLACE_ALL_WITH,
+        MODE_PROMPT_GOTO,
         MODE_CONFIRM_FIND,
         MODE_CONFIRM_REPLACE
     };
@@ -762,6 +763,7 @@ private:
         ACT_EDIT_SELECT_ALL,
         ACT_EDIT_INDENT,
         ACT_EDIT_UNINDENT,
+        ACT_SEARCH_GOTO,
         ACT_SEARCH_FIND,
         ACT_SEARCH_NEXT,
         ACT_SEARCH_PREV,
@@ -845,6 +847,7 @@ private:
         searchMenu.xPos = 17;
         {
             MenuItem it;
+            it.label = "[G]o To Line..."; it.actionId = ACT_SEARCH_GOTO; it.accel = 'G'; searchMenu.items.push_back(it);
             it.label = "[F]ind...";      it.actionId = ACT_SEARCH_FIND; it.accel = 'F'; searchMenu.items.push_back(it);
             it.label = "[R]eplace...";   it.actionId = ACT_SEARCH_REPLACE;     it.accel = 'R'; searchMenu.items.push_back(it);
         }
@@ -1101,6 +1104,10 @@ private:
             case ACT_EDIT_UNINDENT:
                 unindentSelectionOrLine();
                 break;
+            case ACT_SEARCH_GOTO:
+                mode = MODE_PROMPT_GOTO;
+                promptText.clear();
+                break;
             case ACT_SEARCH_FIND:
                 findDirection = DIR_DOWN;
                 mode = MODE_PROMPT_FIND;
@@ -1309,14 +1316,16 @@ private:
             screen.present(replaceMatchCol, bottomY, false);
         } else if (mode == MODE_PROMPT_OPEN || mode == MODE_PROMPT_SAVEAS || mode == MODE_PROMPT_FIND ||
             mode == MODE_PROMPT_REPLACE_FIND || mode == MODE_PROMPT_REPLACE_WITH ||
-            mode == MODE_PROMPT_REPLACE_ALL_FIND || mode == MODE_PROMPT_REPLACE_ALL_WITH) {
+            mode == MODE_PROMPT_REPLACE_ALL_FIND || mode == MODE_PROMPT_REPLACE_ALL_WITH ||
+            mode == MODE_PROMPT_GOTO) {
             std::string prefix = (mode == MODE_PROMPT_OPEN) ? "Open file: "
                                : (mode == MODE_PROMPT_SAVEAS) ? "Save as: "
                                : (mode == MODE_PROMPT_FIND) ? "Find: "
                                : (mode == MODE_PROMPT_REPLACE_FIND) ? "Replace find: "
                                : (mode == MODE_PROMPT_REPLACE_WITH) ? "Replace with: "
                                : (mode == MODE_PROMPT_REPLACE_ALL_FIND) ? "Replace all find: "
-                               : "Replace all with: ";
+                               : (mode == MODE_PROMPT_REPLACE_ALL_WITH) ? "Replace all with: "
+                               : "Go to line: ";
             screen.fillRow(bottomY, ATTR_CMD);
             screen.writeText(0, bottomY, prefix + promptText, ATTR_CMD);
             screen.present(static_cast<SHORT>(prefix.size() + promptText.size()), bottomY, true);
@@ -1634,7 +1643,8 @@ private:
 
         if (mode == MODE_PROMPT_OPEN || mode == MODE_PROMPT_SAVEAS || mode == MODE_PROMPT_FIND ||
             mode == MODE_PROMPT_REPLACE_FIND || mode == MODE_PROMPT_REPLACE_WITH ||
-            mode == MODE_PROMPT_REPLACE_ALL_FIND || mode == MODE_PROMPT_REPLACE_ALL_WITH) {
+            mode == MODE_PROMPT_REPLACE_ALL_FIND || mode == MODE_PROMPT_REPLACE_ALL_WITH ||
+            mode == MODE_PROMPT_GOTO) {
             if (vk == VK_ESCAPE) {
                 mode = MODE_EDIT;
                 replaceInSelection = false;
@@ -1736,6 +1746,22 @@ private:
                     } else {
                         clearSearchMatch();
                         setStatus("Not found: " + lastSearch);
+                    }
+                } else if (prev == MODE_PROMPT_GOTO) {
+                    unsigned long lineNum = std::strtoul(value.c_str(), NULL, 10);
+                    if (lineNum == 0) {
+                        setStatus("Invalid line number.");
+                    } else {
+                        size_t targetRow = static_cast<size_t>(lineNum - 1);
+                        if (targetRow >= buffer.lineCount()) {
+                            targetRow = buffer.lineCount() - 1;
+                        }
+                        cursorRow = targetRow;
+                        cursorCol = 0;
+                        clearSelection();
+                        char msgBuf[96];
+                        std::sprintf(msgBuf, "Moved to line %lu.", static_cast<unsigned long>(cursorRow + 1));
+                        setStatus(msgBuf);
                     }
                 }
             } else if (vk == VK_BACK) {
