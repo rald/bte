@@ -278,7 +278,7 @@ public:
                 lines[r].erase(0, 1);
                 rem++;
             }
-            if (rem == 0 && !lines[r].empty() && lines[r][0] == '	') {
+            if (rem == 0 && !lines[r].empty() && lines[r][0] == '\t') {
                 lines[r].erase(0, 1);
                 rem = 1;
             }
@@ -313,7 +313,7 @@ public:
             out.reserve(line.size());
             size_t colPos = 0;
             for (size_t i = 0; i < line.size(); ++i) {
-                if (line[i] == '	') {
+                if (line[i] == '\t') {
                     int pad = tabSize - static_cast<int>(colPos % static_cast<size_t>(tabSize));
                     if (pad <= 0) pad = tabSize;
                     out.append(static_cast<size_t>(pad), ' ');
@@ -365,7 +365,7 @@ public:
                     if (run >= static_cast<size_t>(tabSize)) {
                         size_t tabs = run / static_cast<size_t>(tabSize);
                         size_t rem = run % static_cast<size_t>(tabSize);
-                        out.append(tabs, '	');
+                        out.append(tabs, '\t');
                         out.append(rem, ' ');
                         converted += tabs;
                     } else {
@@ -1152,7 +1152,12 @@ private:
                 }
             }
             SHORT curX = gutter + static_cast<SHORT>((curVis >= colOffset) ? (curVis - colOffset) : 0);
-            SHORT curY = 2 + static_cast<SHORT>(cursorRow - rowOffset);
+            SHORT curY = 2;
+            if (cursorRow >= rowOffset) {
+                size_t relRow = cursorRow - rowOffset;
+                if (relRow >= static_cast<size_t>(textHeight)) relRow = static_cast<size_t>(textHeight - 1);
+                curY = static_cast<SHORT>(2 + relRow);
+            }
             screen.present(curX, curY, true);
         }
     }
@@ -1197,6 +1202,29 @@ private:
             case VK_RIGHT: if (shiftPressed) startSelectionIfNeeded(); else clearSelection(); if (cursorCol < buffer.getLine(cursorRow).size()) cursorCol++; else if (cursorRow + 1 < buffer.lineCount()) { cursorRow++; cursorCol = 0; } break;
             case VK_HOME: if (shiftPressed) startSelectionIfNeeded(); else clearSelection(); cursorCol = 0; break;
             case VK_END: if (shiftPressed) startSelectionIfNeeded(); else clearSelection(); cursorCol = buffer.getLine(cursorRow).size(); break;
+            case VK_PRIOR: {
+                if (shiftPressed) startSelectionIfNeeded(); else clearSelection();
+                SHORT h = screen.getHeight();
+                size_t pageRows = (h > 3) ? static_cast<size_t>(h - 3) : 1;
+                if (cursorRow > pageRows) cursorRow -= pageRows;
+                else cursorRow = 0;
+                if (rowOffset > pageRows) rowOffset -= pageRows;
+                else rowOffset = 0;
+                if (cursorCol > buffer.getLine(cursorRow).size()) cursorCol = buffer.getLine(cursorRow).size();
+                break;
+            }
+            case VK_NEXT: {
+                if (shiftPressed) startSelectionIfNeeded(); else clearSelection();
+                SHORT h = screen.getHeight();
+                size_t pageRows = (h > 3) ? static_cast<size_t>(h - 3) : 1;
+                size_t lastRow = buffer.lineCount() - 1;
+                cursorRow += pageRows;
+                if (cursorRow > lastRow) cursorRow = lastRow;
+                rowOffset += pageRows;
+                if (rowOffset > lastRow) rowOffset = lastRow;
+                if (cursorCol > buffer.getLine(cursorRow).size()) cursorCol = buffer.getLine(cursorRow).size();
+                break;
+            }
             case VK_BACK: if (hasSelection) deleteSelectionIfAny(); else buffer.backspace(cursorRow, cursorCol); break;
             case VK_DELETE: if (hasSelection) deleteSelectionIfAny(); else buffer.deleteChar(cursorRow, cursorCol); break;
             case VK_RETURN: deleteSelectionIfAny(); buffer.insertNewline(cursorRow, cursorCol); break;
