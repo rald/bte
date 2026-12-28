@@ -8,5 +8,5 @@ Run: bte.exe [filename]
 Menus: Alt (Alt+F File, Alt+E Edit, Alt+S Search)
 Menu Accelerators: press bracketed letter inside an open menu
 Selection: Shift+Arrows/Home/End/PgUp/PgDn, Esc (Clear)
-Search/Replace: Single active highlight during Replace confirmation (Y/N/A); selection-scoped Replace/Replace All supported
+Search/Replace: Interactive Find and Replace status bar prompts with Find [N]ext / Find [P]rev; selection-scoped Replace/Replace All supported
 Clipboard: Internal editor buffer only

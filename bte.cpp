@@ -700,6 +700,7 @@ private:
         MODE_PROMPT_REPLACE_WITH,
         MODE_PROMPT_REPLACE_ALL_FIND,
         MODE_PROMPT_REPLACE_ALL_WITH,
+        MODE_CONFIRM_FIND,
         MODE_CONFIRM_REPLACE
     };
 
@@ -734,6 +735,7 @@ private:
     std::string statusMessage;
     std::string lastSearch;
     std::string lastReplace;
+    SearchDirection findDirection;
     SearchDirection replaceDirection;
     size_t replaceMatchRow;
     size_t replaceMatchCol;
@@ -797,8 +799,6 @@ private:
         {
             MenuItem it;
             it.label = "[F]ind...";      it.actionId = ACT_SEARCH_FIND; it.accel = 'F'; searchMenu.items.push_back(it);
-            it.label = "Find [N]ext";    it.actionId = ACT_SEARCH_NEXT; it.accel = 'N'; searchMenu.items.push_back(it);
-            it.label = "Find [P]rev";    it.actionId = ACT_SEARCH_PREV; it.accel = 'P'; searchMenu.items.push_back(it);
             it.label = "[R]eplace...";   it.actionId = ACT_SEARCH_REPLACE;     it.accel = 'R'; searchMenu.items.push_back(it);
         }
         menus.push_back(searchMenu);
@@ -1003,6 +1003,7 @@ private:
                 }
                 break;
             case ACT_SEARCH_FIND:
+                findDirection = DIR_DOWN;
                 mode = MODE_PROMPT_FIND;
                 promptText = lastSearch;
                 break;
@@ -1168,7 +1169,7 @@ private:
                     size_t col = colOffset + static_cast<size_t>(vx);
                     if (col < line.size()) {
                         WORD attr = ATTR_TEXT;
-                        if (mode == MODE_CONFIRM_REPLACE &&
+                        if ((mode == MODE_CONFIRM_REPLACE || mode == MODE_CONFIRM_FIND) &&
                             fileRow == replaceMatchRow &&
                             col >= replaceMatchCol &&
                             col < replaceMatchCol + lastSearch.size()) {
@@ -1193,7 +1194,13 @@ private:
         }
 
         SHORT bottomY = h - 1;
-        if (mode == MODE_CONFIRM_REPLACE) {
+        if (mode == MODE_CONFIRM_FIND) {
+            std::string dirStr = (findDirection == DIR_UP) ? "Up" : "Down";
+            std::string msg = "Find '" + lastSearch + "' [Dir:" + dirStr + "]? Find [N]ext, Find [P]rev, [ESC] Done";
+            screen.fillRow(bottomY, ATTR_CMD);
+            screen.writeText(0, bottomY, msg, ATTR_CMD);
+            screen.present(replaceMatchCol, bottomY, false);
+        } else if (mode == MODE_CONFIRM_REPLACE) {
             std::string dirStr = (replaceDirection == DIR_UP) ? "Up" : "Down";
             std::string msg = "Replace '" + lastSearch + "' with '" + lastReplace + "'";
             if (replaceInSelection) msg += " [selection]";
@@ -1306,6 +1313,40 @@ private:
 
         if (mode == MODE_MENU) {
             handleMenuKey(vk, ch);
+            return;
+        }
+
+        if (mode == MODE_CONFIRM_FIND) {
+            char up = (ch >= 'a' && ch <= 'z') ? static_cast<char>(ch - 'a' + 'A') : ch;
+            if (vk == VK_ESCAPE) {
+                mode = MODE_EDIT;
+                clearSearchMatch();
+                setStatus("Find finished.");
+            } else if (up == 'N') {
+                findDirection = DIR_DOWN;
+                size_t nextR = replaceMatchRow, nextC = replaceMatchCol + 1;
+                if (buffer.findNext(lastSearch, nextR, nextC)) {
+                    replaceMatchRow = nextR;
+                    replaceMatchCol = nextC;
+                    cursorRow = nextR;
+                    cursorCol = nextC;
+                    setSearchMatch(nextR, nextC, lastSearch.size());
+                } else {
+                    setStatus("Search direction: Down (no next match).");
+                }
+            } else if (up == 'P') {
+                findDirection = DIR_UP;
+                size_t prevR = replaceMatchRow, prevC = replaceMatchCol;
+                if (buffer.findPrev(lastSearch, prevR, prevC)) {
+                    replaceMatchRow = prevR;
+                    replaceMatchCol = prevC;
+                    cursorRow = prevR;
+                    cursorCol = prevC;
+                    setSearchMatch(prevR, prevC, lastSearch.size());
+                } else {
+                    setStatus("Search direction: Up (no previous match).");
+                }
+            }
             return;
         }
 
@@ -1519,16 +1560,23 @@ private:
                         setStatus("Failed to save " + value);
                     }
                 } else if (prev == MODE_PROMPT_FIND) {
-                    lastSearch = value;
-                    size_t r = cursorRow;
-                    size_t c = cursorCol;
-                    if (buffer.findNext(lastSearch, r, c)) {
-                        cursorRow = r; cursorCol = c;
-                        setSearchMatch(r, c, lastSearch.size());
-                        setStatus("Found: " + lastSearch);
+                    if (value.empty()) {
+                        setStatus("Find cancelled.");
                     } else {
-                        clearSearchMatch();
-                        setStatus("Not found: " + lastSearch);
+                        lastSearch = value;
+                        findDirection = DIR_DOWN;
+                        size_t r = cursorRow, c = cursorCol;
+                        if (buffer.findAtOrAfter(lastSearch, cursorRow, cursorCol, r, c)) {
+                            replaceMatchRow = r;
+                            replaceMatchCol = c;
+                            cursorRow = r;
+                            cursorCol = c;
+                            setSearchMatch(r, c, lastSearch.size());
+                            mode = MODE_CONFIRM_FIND;
+                        } else {
+                            clearSearchMatch();
+                            setStatus("Not found: " + lastSearch);
+                        }
                     }
                 } else if (prev == MODE_PROMPT_REPLACE_FIND) {
                     if (value.empty()) {
@@ -1696,6 +1744,7 @@ public:
           cursorCol(0),
           rowOffset(0),
           colOffset(0),
+          findDirection(DIR_DOWN),
           replaceDirection(DIR_DOWN),
           replaceMatchRow(0),
           replaceMatchCol(0),
