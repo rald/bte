@@ -1,0 +1,36 @@
+Minimalist Notepad Clone
+One File Only bte.cpp
+Object Oriented Programming
+classic mingw32
+g++ 6.3.0
+c++11
+Makefile
+win32-api
+Graphical User Interface
+use resource script
+use only ascii code
+
+<Shortcuts>
+New			Ctrl-N
+Open		Ctrl-O
+Save		Ctrl-S
+Exit		Ctrl-Q
+
+Copy		Ctrl-C
+Cut			Ctrl-X
+Paste		Ctrl-V
+Select All	Ctrl-A
+
+Undo		Ctrl-Z
+Redo		Ctrl-Y
+
+Indent		Tab
+Unindent	Shift-Tab
+
+Go To Line	Ctrl-G
+
+Find		Ctrl-F -> Find Next, Find Prev, Cancel
+Replace		Ctrl-R -> Find Next, Find Prev, Replace, Replace All, Cancel
+</Shortcuts>
+
+@zipup

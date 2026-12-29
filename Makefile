@@ -13,7 +13,7 @@ all: $(TARGET)
 $(TARGET): $(SRC) $(RC_OBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $(SRC) $(RC_OBJ) $(LDFLAGS)
 
-$(RC_OBJ): $(RC_SRC)
+$(RC_OBJ): $(RC_SRC) icon.ico
 	$(WINDRES) -i $(RC_SRC) -O coff -o $@
 
 clean:

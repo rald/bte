@@ -35,6 +35,8 @@
 #define IDM_EDIT_FIND      1110
 #define IDM_EDIT_REPLACE   1111
 
+IDI_APP_ICON ICON "icon.ico"
+
 IDR_MAINMENU MENU
 BEGIN
     POPUP "&File"
