@@ -1,18 +1,22 @@
 CXX      = g++
-CXXFLAGS = -O2 -Wall -Wextra
-LDFLAGS  = -luser32 -lkernel32 -ladvapi32
+WINDRES  = windres
+CXXFLAGS = -std=c++11 -O2 -Wall -Wextra -mwindows
+LDFLAGS  = -mwindows -lcomdlg32 -lgdi32 -luser32
+
 TARGET   = bte.exe
 SRC      = bte.cpp
-
-.PHONY: all clean run
+RC_SRC   = bte.rc
+RC_OBJ   = bte_res.o
 
 all: $(TARGET)
 
-$(TARGET): $(SRC)
-	$(CXX) $(CXXFLAGS) -o $(TARGET) $(SRC) $(LDFLAGS)
+$(TARGET): $(SRC) $(RC_OBJ)
+	$(CXX) $(CXXFLAGS) -o $@ $(SRC) $(RC_OBJ) $(LDFLAGS)
 
-run: $(TARGET)
-	./$(TARGET)
+$(RC_OBJ): $(RC_SRC)
+	$(WINDRES) -i $(RC_SRC) -O coff -o $@
 
 clean:
-	-del /Q $(TARGET) 2>NUL || rm -f $(TARGET)
+	rm -f $(TARGET) $(RC_OBJ)
+
+.PHONY: all clean

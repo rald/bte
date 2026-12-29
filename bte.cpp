@@ -1,1386 +1,1061 @@
-#define _WIN32_WINNT 0x0501
+#define _WIN32_IE 0x0500
 #include <windows.h>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#include <commdlg.h>
 #include <string>
 #include <vector>
+#include <fstream>
+#include <algorithm>
+#include <cctype>
+#include <cstddef>
 
-struct EditSnapshot {
-    std::vector<std::string> lines;
-    size_t cursorRow;
-    size_t cursorCol;
-    bool dirty;
+namespace {
+
+enum ResourceIds {
+    IDI_APP_ICON       = 101,
+    IDR_MAINMENU       = 102,
+    IDD_GOTO           = 103,
+    IDD_FIND           = 104,
+    IDD_REPLACE        = 105,
+
+    IDC_GOTO_EDIT      = 201,
+    IDC_FIND_EDIT      = 202,
+    IDC_FIND_NEXT      = 203,
+    IDC_FIND_PREV      = 204,
+    IDC_REPLACE_FIND   = 205,
+    IDC_REPLACE_WITH   = 206,
+    IDC_REPLACE_NEXT   = 207,
+    IDC_REPLACE_PREV   = 208,
+    IDC_REPLACE_ONE    = 209,
+    IDC_REPLACE_ALL    = 210,
+
+    IDM_FILE_NEW       = 1001,
+    IDM_FILE_OPEN      = 1002,
+    IDM_FILE_SAVE      = 1003,
+    IDM_FILE_SAVEAS    = 1004,
+    IDM_FILE_EXIT      = 1005,
+
+    IDM_EDIT_UNDO      = 1101,
+    IDM_EDIT_REDO      = 1102,
+    IDM_EDIT_CUT       = 1103,
+    IDM_EDIT_COPY      = 1104,
+    IDM_EDIT_PASTE     = 1105,
+    IDM_EDIT_SELECTALL = 1106,
+    IDM_EDIT_INDENT    = 1107,
+    IDM_EDIT_UNINDENT  = 1108,
+    IDM_EDIT_GOTO      = 1109,
+    IDM_EDIT_FIND      = 1110,
+    IDM_EDIT_REPLACE   = 1111
 };
 
-class HistoryStack {
-private:
-    std::vector<EditSnapshot> undoStack;
-    std::vector<EditSnapshot> redoStack;
-    size_t maxDepth;
+const char* kWndClassName = "BteEditorWindowClass";
+const char* kAppTitle     = "BTE - Minimalist Notepad";
 
+std::string toLowerAscii(const std::string& s) {
+    std::string out(s);
+    for (size_t i = 0; i < out.size(); ++i) {
+        out[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(out[i])));
+    }
+    return out;
+}
+
+std::string normalizeToCrlf(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + 16);
+    for (size_t i = 0; i < text.size(); ++i) {
+        char c = text[i];
+        if (c == '\r') {
+            out.push_back('\r');
+            if (i + 1 < text.size() && text[i + 1] == '\n') {
+                out.push_back('\n');
+                ++i;
+            } else {
+                out.push_back('\n');
+            }
+        } else if (c == '\n') {
+            out.push_back('\r');
+            out.push_back('\n');
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+class EditorApp {
 public:
-    explicit HistoryStack(size_t maxItems = 200) : maxDepth(maxItems) {}
+    EditorApp(const std::string& cmdLine = std::string())
+        : hInstance_(NULL),
+          hMainWnd_(NULL),
+          hEditWnd_(NULL),
+          origEditProc_(NULL),
+          hFont_(NULL),
+          hFindDlg_(NULL),
+          hReplaceDlg_(NULL),
+          cmdLine_(cmdLine),
+          dirty_(false),
+          suppressChange_(false),
+          searchDir_(1),
+          undoIndex_(0) {}
 
-    void clear() {
-        undoStack.clear();
-        redoStack.clear();
-    }
-
-    bool canUndo() const { return !undoStack.empty(); }
-    bool canRedo() const { return !redoStack.empty(); }
-
-    void pushUndo(const EditSnapshot& snap) {
-        if (undoStack.size() >= maxDepth) {
-            undoStack.erase(undoStack.begin());
+    ~EditorApp() {
+        if (hFont_) {
+            DeleteObject(hFont_);
+            hFont_ = NULL;
         }
-        undoStack.push_back(snap);
-        redoStack.clear();
     }
 
-    bool undo(const EditSnapshot& current, EditSnapshot& out) {
-        if (undoStack.empty()) return false;
-        if (redoStack.size() >= maxDepth) {
-            redoStack.erase(redoStack.begin());
-        }
-        redoStack.push_back(current);
-        out = undoStack.back();
-        undoStack.pop_back();
-        return true;
-    }
+    int run(HINSTANCE hInstance, int nCmdShow) {
+        hInstance_ = hInstance;
 
-    bool redo(const EditSnapshot& current, EditSnapshot& out) {
-        if (redoStack.empty()) return false;
-        if (undoStack.size() >= maxDepth) {
-            undoStack.erase(undoStack.begin());
-        }
-        undoStack.push_back(current);
-        out = redoStack.back();
-        redoStack.pop_back();
-        return true;
-    }
-};
-
-class Buffer {
-private:
-    std::vector<std::string> lines;
-    std::string filename;
-    bool dirty;
-    HistoryStack history;
-
-    EditSnapshot capture(size_t row, size_t col) const {
-        EditSnapshot snap;
-        snap.lines = lines;
-        snap.cursorRow = row;
-        snap.cursorCol = col;
-        snap.dirty = dirty;
-        return snap;
-    }
-
-    void applySnapshot(const EditSnapshot& snap, size_t& row, size_t& col) {
-        lines = snap.lines;
-        if (lines.empty()) {
-            lines.push_back("");
-        }
-        dirty = snap.dirty;
-        row = snap.cursorRow;
-        if (row >= lines.size()) row = lines.size() - 1;
-        col = snap.cursorCol;
-        if (col > lines[row].size()) col = lines[row].size();
-    }
-
-public:
-    Buffer() : dirty(false), history(200) {
-        lines.push_back("");
-    }
-
-    const std::string& getFilename() const { return filename; }
-    void setFilename(const std::string& name) { filename = name; }
-    bool isDirty() const { return dirty; }
-    size_t lineCount() const { return lines.size(); }
-
-    const std::string& getLine(size_t row) const {
-        return lines[row];
-    }
-
-    bool canUndo() const { return history.canUndo(); }
-    bool canRedo() const { return history.canRedo(); }
-
-    bool undo(size_t& row, size_t& col) {
-        EditSnapshot current = capture(row, col);
-        EditSnapshot prev;
-        if (!history.undo(current, prev)) return false;
-        applySnapshot(prev, row, col);
-        return true;
-    }
-
-    bool redo(size_t& row, size_t& col) {
-        EditSnapshot current = capture(row, col);
-        EditSnapshot next;
-        if (!history.redo(current, next)) return false;
-        applySnapshot(next, row, col);
-        return true;
-    }
-
-    void clearNew() {
-        lines.clear();
-        lines.push_back("");
-        filename.clear();
-        dirty = false;
-        history.clear();
-    }
-
-    bool loadFromFile(const std::string& path) {
-        filename = path;
-        FILE* fp = std::fopen(path.c_str(), "rb");
-        if (!fp) {
-            lines.clear();
-            lines.push_back("");
-            dirty = false;
-            history.clear();
-            return false;
+        if (!registerWindowClass()) {
+            return 1;
         }
 
-        lines.clear();
-        std::string current;
-        int ch;
-        while ((ch = std::fgetc(fp)) != EOF) {
-            if (ch == '\r') {
+        hMainWnd_ = CreateWindowExA(
+            0,
+            kWndClassName,
+            kAppTitle,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT, CW_USEDEFAULT, 900, 620,
+            NULL,
+            LoadMenuA(hInstance_, MAKEINTRESOURCEA(IDR_MAINMENU)),
+            hInstance_,
+            this
+        );
+
+        if (!hMainWnd_) {
+            return 1;
+        }
+
+        ShowWindow(hMainWnd_, nCmdShow);
+        UpdateWindow(hMainWnd_);
+        openFileFromCommandLine();
+        updateTitle();
+
+        MSG msg;
+        while (GetMessageA(&msg, NULL, 0, 0) > 0) {
+            if (hFindDlg_ && IsDialogMessageA(hFindDlg_, &msg)) {
                 continue;
             }
-            if (ch == '\n') {
-                lines.push_back(current);
-                current.clear();
-            } else {
-                current.push_back(static_cast<char>(ch));
+            if (hReplaceDlg_ && IsDialogMessageA(hReplaceDlg_, &msg)) {
+                continue;
             }
-        }
-        lines.push_back(current);
-        std::fclose(fp);
-        dirty = false;
-        history.clear();
-        return true;
-    }
-
-    bool saveToFile(const std::string& path) {
-        std::string target = path.empty() ? filename : path;
-        if (target.empty()) {
-            return false;
-        }
-        FILE* fp = std::fopen(target.c_str(), "wb");
-        if (!fp) {
-            return false;
-        }
-        for (size_t i = 0; i < lines.size(); ++i) {
-            std::fwrite(lines[i].data(), 1, lines[i].size(), fp);
-            if (i + 1 < lines.size()) {
-                std::fwrite("\r\n", 1, 2, fp);
+            if (handleAccelerator(&msg)) {
+                continue;
             }
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
         }
-        std::fclose(fp);
-        filename = target;
-        dirty = false;
-        return true;
+
+        return static_cast<int>(msg.wParam);
     }
 
-    void insertChar(size_t row, size_t col, char ch) {
-        if (row >= lines.size()) return;
-        history.pushUndo(capture(row, col));
-        if (col > lines[row].size()) col = lines[row].size();
-        lines[row].insert(lines[row].begin() + col, ch);
-        dirty = true;
-    }
-
-    void backspace(size_t& row, size_t& col) {
-        if (row >= lines.size()) return;
-        if (col > 0) {
-            history.pushUndo(capture(row, col));
-            lines[row].erase(col - 1, 1);
-            col--;
-            dirty = true;
-        } else if (row > 0) {
-            history.pushUndo(capture(row, col));
-            size_t prevLen = lines[row - 1].size();
-            lines[row - 1] += lines[row];
-            lines.erase(lines.begin() + row);
-            row--;
-            col = prevLen;
-            dirty = true;
-        }
-    }
-
-    void deleteChar(size_t row, size_t col) {
-        if (row >= lines.size()) return;
-        if (col < lines[row].size()) {
-            history.pushUndo(capture(row, col));
-            lines[row].erase(col, 1);
-            dirty = true;
-        } else if (row + 1 < lines.size()) {
-            history.pushUndo(capture(row, col));
-            lines[row] += lines[row + 1];
-            lines.erase(lines.begin() + row + 1);
-            dirty = true;
-        }
-    }
-
-    void insertNewline(size_t& row, size_t& col) {
-        if (row >= lines.size()) return;
-        history.pushUndo(capture(row, col));
-        if (col > lines[row].size()) col = lines[row].size();
-        std::string tail = lines[row].substr(col);
-        lines[row].erase(col);
-        lines.insert(lines.begin() + row + 1, tail);
-        row++;
-        col = 0;
-        dirty = true;
-    }
-
-    void deleteLine(size_t& row, size_t& col) {
-        if (row >= lines.size()) return;
-        history.pushUndo(capture(row, col));
-        if (lines.size() == 1) {
-            lines[0].clear();
-            col = 0;
-        } else {
-            lines.erase(lines.begin() + row);
-            if (row >= lines.size()) {
-                row = lines.size() - 1;
-            }
-            col = 0;
-        }
-        dirty = true;
-    }
-
-    void indentLines(size_t startRow, size_t endRow, size_t& cursorRow, size_t& cursorCol, int spaces = 4, bool useTabs = true) {
-        if (lines.empty() || spaces <= 0) return;
-        if (startRow >= lines.size()) startRow = lines.size() - 1;
-        if (endRow >= lines.size()) endRow = lines.size() - 1;
-        if (startRow > endRow) std::swap(startRow, endRow);
-        history.pushUndo(capture(cursorRow, cursorCol));
-        std::string pad = useTabs ? std::string(1, '\t') : std::string(static_cast<size_t>(spaces), ' ');
-        for (size_t r = startRow; r <= endRow; ++r) {
-            lines[r].insert(0, pad);
-        }
-        cursorCol += useTabs ? 1 : static_cast<size_t>(spaces);
-        dirty = true;
-    }
-
-    size_t unindentLines(size_t startRow, size_t endRow, size_t& cursorRow, size_t& cursorCol, int spaces = 4) {
-        if (lines.empty() || spaces <= 0) return 0;
-        if (startRow >= lines.size()) startRow = lines.size() - 1;
-        if (endRow >= lines.size()) endRow = lines.size() - 1;
-        if (startRow > endRow) std::swap(startRow, endRow);
-        history.pushUndo(capture(cursorRow, cursorCol));
-        size_t changed = 0;
-        for (size_t r = startRow; r <= endRow; ++r) {
-            int rem = 0;
-            while (rem < spaces && !lines[r].empty() && lines[r][0] == ' ') {
-                lines[r].erase(0, 1);
-                rem++;
-            }
-            if (rem == 0 && !lines[r].empty() && lines[r][0] == '\t') {
-                lines[r].erase(0, 1);
-                rem = 1;
-            }
-            if (rem > 0) {
-                changed++;
-                if (r == cursorRow) {
-                    cursorCol = (cursorCol >= static_cast<size_t>(rem)) ? (cursorCol - static_cast<size_t>(rem)) : 0;
-                }
-            }
-        }
-        if (cursorCol > lines[cursorRow].size()) cursorCol = lines[cursorRow].size();
-        if (changed > 0) dirty = true;
-        return changed;
-    }
-
-    size_t tabsToSpaces(size_t startRow, size_t endRow, bool hasRange,
-                        size_t& cursorRow, size_t& cursorCol, int tabSize = 4) {
-        if (lines.empty() || tabSize <= 0) return 0;
-        if (!hasRange) {
-            startRow = 0;
-            endRow = lines.size() - 1;
-        } else {
-            if (startRow >= lines.size()) startRow = lines.size() - 1;
-            if (endRow >= lines.size()) endRow = lines.size() - 1;
-            if (startRow > endRow) std::swap(startRow, endRow);
-        }
-        size_t converted = 0;
-        bool pushed = false;
-        for (size_t r = startRow; r <= endRow; ++r) {
-            std::string& line = lines[r];
-            std::string out;
-            out.reserve(line.size());
-            size_t colPos = 0;
-            for (size_t i = 0; i < line.size(); ++i) {
-                if (line[i] == '\t') {
-                    int pad = tabSize - static_cast<int>(colPos % static_cast<size_t>(tabSize));
-                    if (pad <= 0) pad = tabSize;
-                    out.append(static_cast<size_t>(pad), ' ');
-                    colPos += static_cast<size_t>(pad);
-                    converted++;
-                } else {
-                    out.push_back(line[i]);
-                    colPos++;
-                }
-            }
-            if (out != line) {
-                if (!pushed) {
-                    history.pushUndo(capture(cursorRow, cursorCol));
-                    pushed = true;
-                }
-                line.swap(out);
-                dirty = true;
-            }
-        }
-        if (cursorRow >= lines.size()) cursorRow = lines.size() - 1;
-        if (cursorCol > lines[cursorRow].size()) cursorCol = lines[cursorRow].size();
-        return converted;
-    }
-
-    size_t spacesToTabs(size_t startRow, size_t endRow, bool hasRange,
-                        size_t& cursorRow, size_t& cursorCol, int tabSize = 4) {
-        if (lines.empty() || tabSize <= 0) return 0;
-        if (!hasRange) {
-            startRow = 0;
-            endRow = lines.size() - 1;
-        } else {
-            if (startRow >= lines.size()) startRow = lines.size() - 1;
-            if (endRow >= lines.size()) endRow = lines.size() - 1;
-            if (startRow > endRow) std::swap(startRow, endRow);
-        }
-        size_t converted = 0;
-        bool pushed = false;
-        for (size_t r = startRow; r <= endRow; ++r) {
-            std::string& line = lines[r];
-            std::string out;
-            out.reserve(line.size());
-            size_t i = 0;
-            while (i < line.size()) {
-                if (line[i] == ' ') {
-                    size_t run = 0;
-                    while (i + run < line.size() && line[i + run] == ' ') {
-                        run++;
-                    }
-                    if (run >= static_cast<size_t>(tabSize)) {
-                        size_t tabs = run / static_cast<size_t>(tabSize);
-                        size_t rem = run % static_cast<size_t>(tabSize);
-                        out.append(tabs, '\t');
-                        out.append(rem, ' ');
-                        converted += tabs;
-                    } else {
-                        out.append(run, ' ');
-                    }
-                    i += run;
-                } else {
-                    out.push_back(line[i]);
-                    i++;
-                }
-            }
-            if (out != line) {
-                if (!pushed) {
-                    history.pushUndo(capture(cursorRow, cursorCol));
-                    pushed = true;
-                }
-                line.swap(out);
-                dirty = true;
-            }
-        }
-        if (cursorRow >= lines.size()) cursorRow = lines.size() - 1;
-        if (cursorCol > lines[cursorRow].size()) cursorCol = lines[cursorRow].size();
-        return converted;
-    }
-
-    std::string getRangeText(size_t r1, size_t c1, size_t r2, size_t c2) const {
-        if (lines.empty()) return "";
-        if (r1 > r2 || (r1 == r2 && c1 > c2)) {
-            std::swap(r1, r2);
-            std::swap(c1, c2);
-        }
-        if (r1 >= lines.size()) return "";
-        if (r2 >= lines.size()) { r2 = lines.size() - 1; c2 = lines[r2].size(); }
-        if (c1 > lines[r1].size()) c1 = lines[r1].size();
-        if (c2 > lines[r2].size()) c2 = lines[r2].size();
-        if (r1 == r2) {
-            return lines[r1].substr(c1, c2 - c1);
-        }
-        std::string out = lines[r1].substr(c1);
-        for (size_t r = r1 + 1; r < r2; ++r) {
-            out += "\n";
-            out += lines[r];
-        }
-        out += "\n";
-        out += lines[r2].substr(0, c2);
-        return out;
-    }
-
-    void deleteRange(size_t r1, size_t c1, size_t r2, size_t c2, size_t& outRow, size_t& outCol) {
-        if (lines.empty()) { outRow = 0; outCol = 0; return; }
-        if (r1 > r2 || (r1 == r2 && c1 > c2)) {
-            std::swap(r1, r2);
-            std::swap(c1, c2);
-        }
-        if (r1 >= lines.size()) return;
-        if (r2 >= lines.size()) { r2 = lines.size() - 1; c2 = lines[r2].size(); }
-        if (c1 > lines[r1].size()) c1 = lines[r1].size();
-        if (c2 > lines[r2].size()) c2 = lines[r2].size();
-        history.pushUndo(capture(outRow, outCol));
-        if (r1 == r2) {
-            lines[r1].erase(c1, c2 - c1);
-        } else {
-            std::string tail = lines[r2].substr(c2);
-            lines[r1].erase(c1);
-            lines[r1] += tail;
-            lines.erase(lines.begin() + r1 + 1, lines.begin() + r2 + 1);
-        }
-        outRow = r1;
-        outCol = c1;
-        dirty = true;
-    }
-
-    void insertText(size_t& row, size_t& col, const std::string& text) {
-        if (lines.empty()) lines.push_back("");
-        if (row >= lines.size()) row = lines.size() - 1;
-        if (col > lines[row].size()) col = lines[row].size();
-        history.pushUndo(capture(row, col));
-        for (size_t i = 0; i < text.size(); ++i) {
-            char ch = text[i];
-            if (ch == '\r') continue;
-            if (ch == '\n') {
-                std::string tail = lines[row].substr(col);
-                lines[row].erase(col);
-                lines.insert(lines.begin() + row + 1, tail);
-                row++;
-                col = 0;
-            } else {
-                lines[row].insert(lines[row].begin() + col, ch);
-                col++;
-            }
-        }
-        dirty = true;
-    }
-
-    bool findNext(const std::string& needle, size_t& row, size_t& col) const {
-        if (needle.empty() || lines.empty()) return false;
-        for (size_t offset = 0; offset < lines.size(); ++offset) {
-            size_t r = (row + offset) % lines.size();
-            size_t startCol = (offset == 0) ? col + 1 : 0;
-            if (startCol <= lines[r].size()) {
-                size_t pos = lines[r].find(needle, startCol);
-                if (pos != std::string::npos) {
-                    row = r;
-                    col = pos;
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    bool findPrev(const std::string& needle, size_t& row, size_t& col) const {
-        if (needle.empty() || lines.empty()) return false;
-        size_t n = lines.size();
-        for (size_t offset = 0; offset < n; ++offset) {
-            size_t r = (row + n - offset) % n;
-            size_t searchEnd = std::string::npos;
-            if (offset == 0) {
-                if (col == 0) continue;
-                searchEnd = col - 1;
-            }
-            size_t pos = lines[r].rfind(needle, searchEnd);
-            if (pos != std::string::npos) {
-                row = r;
-                col = pos;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    size_t replaceAll(const std::string& needle, const std::string& replacement, size_t& row, size_t& col) {
-        if (needle.empty() || lines.empty()) return 0;
-        size_t count = 0;
-        bool pushed = false;
-        for (size_t r = 0; r < lines.size(); ++r) {
-            size_t pos = 0;
-            while ((pos = lines[r].find(needle, pos)) != std::string::npos) {
-                if (!pushed) {
-                    history.pushUndo(capture(row, col));
-                    pushed = true;
-                }
-                lines[r].replace(pos, needle.size(), replacement);
-                pos += replacement.size();
-                count++;
-                dirty = true;
-            }
-        }
-        if (row >= lines.size()) row = lines.size() - 1;
-        if (col > lines[row].size()) col = lines[row].size();
-        return count;
-    }
-
-    bool findAtOrAfter(const std::string& needle, size_t startRow, size_t startCol, size_t& outRow, size_t& outCol) const {
-        if (needle.empty() || lines.empty()) return false;
-        size_t n = lines.size();
-        for (size_t offset = 0; offset < n; ++offset) {
-            size_t r = (startRow + offset) % n;
-            size_t c0 = (offset == 0) ? startCol : 0;
-            if (c0 <= lines[r].size()) {
-                size_t pos = lines[r].find(needle, c0);
-                if (pos != std::string::npos) {
-                    outRow = r;
-                    outCol = pos;
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    bool findInRange(const std::string& needle,
-                     size_t r1, size_t c1, size_t r2, size_t c2,
-                     size_t startRow, size_t startCol,
-                     size_t& outRow, size_t& outCol) const {
-        if (needle.empty() || lines.empty()) return false;
-        if (r1 > r2 || (r1 == r2 && c1 > c2)) {
-            std::swap(r1, r2);
-            std::swap(c1, c2);
-        }
-        if (r1 >= lines.size()) return false;
-        if (r2 >= lines.size()) { r2 = lines.size() - 1; c2 = lines[r2].size(); }
-        if (c1 > lines[r1].size()) c1 = lines[r1].size();
-        if (c2 > lines[r2].size()) c2 = lines[r2].size();
-
-        size_t sr = startRow, sc = startCol;
-        if (sr < r1 || (sr == r1 && sc < c1)) {
-            sr = r1;
-            sc = c1;
-        }
-        if (sr > r2 || (sr == r2 && sc > c2)) return false;
-
-        for (size_t r = sr; r <= r2; ++r) {
-            size_t segStart = (r == r1) ? c1 : 0;
-            if (r == sr && sc > segStart) segStart = sc;
-            size_t segEnd = (r == r2) ? c2 : lines[r].size();
-            if (segStart >= segEnd) continue;
-            size_t pos = lines[r].find(needle, segStart);
-            if (pos != std::string::npos && pos + needle.size() <= segEnd) {
-                outRow = r;
-                outCol = pos;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    bool replaceAt(size_t r, size_t c, const std::string& needle, const std::string& replacement, size_t& outRow, size_t& outCol) {
-        if (needle.empty() || r >= lines.size() || c > lines[r].size()) return false;
-        if (lines[r].compare(c, needle.size(), needle) != 0) return false;
-        history.pushUndo(capture(outRow, outCol));
-        lines[r].replace(c, needle.size(), replacement);
-        outRow = r;
-        outCol = c + replacement.size();
-        dirty = true;
-        return true;
-    }
-
-    size_t replaceRangeAll(const std::string& needle,
-                           const std::string& replacement,
-                           size_t r1, size_t c1, size_t r2, size_t c2,
-                           size_t& row, size_t& col) {
-        if (needle.empty() || lines.empty()) return 0;
-        if (r1 > r2 || (r1 == r2 && c1 > c2)) {
-            std::swap(r1, r2);
-            std::swap(c1, c2);
-        }
-        if (r1 >= lines.size()) return 0;
-        if (r2 >= lines.size()) { r2 = lines.size() - 1; c2 = lines[r2].size(); }
-        if (c1 > lines[r1].size()) c1 = lines[r1].size();
-        if (c2 > lines[r2].size()) c2 = lines[r2].size();
-
-        size_t count = 0;
-        bool pushed = false;
-        size_t curR = r1;
-        size_t curC = c1;
-        size_t mr = 0, mc = 0;
-
-        while (findInRange(needle, r1, c1, r2, c2, curR, curC, mr, mc)) {
-            if (!pushed) {
-                history.pushUndo(capture(row, col));
-                pushed = true;
-            }
-            lines[mr].replace(mc, needle.size(), replacement);
-            count++;
-            dirty = true;
-
-            if (mr == r2) {
-                if (replacement.size() >= needle.size()) {
-                    c2 += (replacement.size() - needle.size());
-                } else {
-                    size_t diff = needle.size() - replacement.size();
-                    c2 = (c2 >= diff) ? (c2 - diff) : 0;
-                }
-            }
-            curR = mr;
-            curC = mc + replacement.size();
-            row = mr;
-            col = curC;
-        }
-        return count;
-    }
-};
-
-class ConsoleScreen {
 private:
-    HANDLE hInput;
-    HANDLE hOutput;
-    CONSOLE_SCREEN_BUFFER_INFO origInfo;
-    CONSOLE_CURSOR_INFO origCursorInfo;
-    DWORD origMode;
-    SHORT width;
-    SHORT height;
-    std::vector<CHAR_INFO> backBuffer;
-
-public:
-    ConsoleScreen()
-        : hInput(GetStdHandle(STD_INPUT_HANDLE)),
-          hOutput(GetStdHandle(STD_OUTPUT_HANDLE)),
-          origMode(0),
-          width(80),
-          height(25) {
-        std::memset(&origInfo, 0, sizeof(origInfo));
-        origCursorInfo.dwSize = 20;
-        origCursorInfo.bVisible = TRUE;
-    }
-
-    bool init() {
-        if (hInput == INVALID_HANDLE_VALUE || hOutput == INVALID_HANDLE_VALUE) {
-            return false;
-        }
-        GetConsoleMode(hInput, &origMode);
-        GetConsoleScreenBufferInfo(hOutput, &origInfo);
-        GetConsoleCursorInfo(hOutput, &origCursorInfo);
-
-        DWORD newMode = origMode;
-        newMode &= ~ENABLE_PROCESSED_INPUT;
-        newMode &= ~ENABLE_LINE_INPUT;
-        newMode &= ~ENABLE_ECHO_INPUT;
-        newMode &= ~0x0040;
-        newMode &= ~0x0020;
-        newMode |= 0x0080;
-        newMode |= ENABLE_WINDOW_INPUT;
-        SetConsoleMode(hInput, newMode);
-
-        SetConsoleTitleA("BTE Text Editor");
-        refreshSize();
-        return true;
-    }
-
-    void restore() {
-        SetConsoleMode(hInput, origMode);
-        SetConsoleTextAttribute(hOutput, origInfo.wAttributes);
-        COORD home = { 0, 0 };
-        DWORD written = 0;
-        DWORD cells = static_cast<DWORD>(origInfo.dwSize.X) * static_cast<DWORD>(origInfo.dwSize.Y);
-        FillConsoleOutputCharacterA(hOutput, ' ', cells, home, &written);
-        FillConsoleOutputAttribute(hOutput, origInfo.wAttributes, cells, home, &written);
-        SetConsoleCursorPosition(hOutput, home);
-        CONSOLE_CURSOR_INFO cci = origCursorInfo;
-        cci.bVisible = TRUE;
-        SetConsoleCursorInfo(hOutput, &cci);
-    }
-
-    void refreshSize() {
-        CONSOLE_SCREEN_BUFFER_INFO info;
-        if (GetConsoleScreenBufferInfo(hOutput, &info)) {
-            width = info.srWindow.Right - info.srWindow.Left + 1;
-            height = info.srWindow.Bottom - info.srWindow.Top + 1;
-            if (width < 24) width = 24;
-            if (height < 6) height = 6;
-            backBuffer.resize(static_cast<size_t>(width) * static_cast<size_t>(height));
-        }
-    }
-
-    SHORT getWidth() const { return width; }
-    SHORT getHeight() const { return height; }
-
-    void clear(WORD attr) {
-        CHAR_INFO cell;
-        cell.Char.AsciiChar = ' ';
-        cell.Attributes = attr;
-        for (size_t i = 0; i < backBuffer.size(); ++i) {
-            backBuffer[i] = cell;
-        }
-    }
-
-    void writeText(SHORT x, SHORT y, const std::string& text, WORD attr) {
-        if (y < 0 || y >= height) return;
-        for (size_t i = 0; i < text.size(); ++i) {
-            SHORT cx = x + static_cast<SHORT>(i);
-            if (cx < 0) continue;
-            if (cx >= width) break;
-            CHAR_INFO& cell = backBuffer[static_cast<size_t>(y) * width + cx];
-            cell.Char.AsciiChar = text[i];
-            cell.Attributes = attr;
-        }
-    }
-
-    void fillRow(SHORT y, WORD attr) {
-        if (y < 0 || y >= height) return;
-        for (SHORT x = 0; x < width; ++x) {
-            CHAR_INFO& cell = backBuffer[static_cast<size_t>(y) * width + x];
-            cell.Char.AsciiChar = ' ';
-            cell.Attributes = attr;
-        }
-    }
-
-    void fillRect(SHORT x, SHORT y, SHORT w, SHORT h, WORD attr) {
-        for (SHORT ry = y; ry < y + h; ++ry) {
-            if (ry < 0 || ry >= height) continue;
-            for (SHORT rx = x; rx < x + w; ++rx) {
-                if (rx < 0 || rx >= width) continue;
-                CHAR_INFO& cell = backBuffer[static_cast<size_t>(ry) * width + rx];
-                cell.Char.AsciiChar = ' ';
-                cell.Attributes = attr;
-            }
-        }
-    }
-
-    void present(SHORT cursorX, SHORT cursorY, bool cursorVisible) {
-        COORD bufSize = { width, height };
-        COORD bufCoord = { 0, 0 };
-        SMALL_RECT writeRegion = { 0, 0, static_cast<SHORT>(width - 1), static_cast<SHORT>(height - 1) };
-        WriteConsoleOutputA(hOutput, &backBuffer[0], bufSize, bufCoord, &writeRegion);
-
-        CONSOLE_CURSOR_INFO cci;
-        cci.dwSize = 20;
-        cci.bVisible = cursorVisible ? TRUE : FALSE;
-        SetConsoleCursorInfo(hOutput, &cci);
-
-        if (cursorVisible) {
-            if (cursorX < 0) cursorX = 0;
-            if (cursorX >= width) cursorX = static_cast<SHORT>(width - 1);
-            if (cursorY < 0) cursorY = 0;
-            if (cursorY >= height) cursorY = static_cast<SHORT>(height - 1);
-            COORD pos = { cursorX, cursorY };
-            SetConsoleCursorPosition(hOutput, pos);
-        }
-    }
-
-    HANDLE getInputHandle() const { return hInput; }
-};
-
-struct MenuItem {
-    std::string label;
-    int actionId;
-    char accel;
-};
-
-struct MenuDef {
-    std::string title;
-    SHORT xPos;
-    std::vector<MenuItem> items;
-};
-
-class Editor {
-private:
-    enum SearchDirection { DIR_DOWN, DIR_UP };
-
-    enum Mode {
-        MODE_EDIT,
-        MODE_MENU,
-        MODE_PROMPT_OPEN,
-        MODE_PROMPT_SAVEAS,
-        MODE_PROMPT_FIND,
-        MODE_PROMPT_REPLACE_FIND,
-        MODE_PROMPT_REPLACE_WITH,
-        MODE_PROMPT_REPLACE_ALL_FIND,
-        MODE_PROMPT_REPLACE_ALL_WITH,
-        MODE_PROMPT_GOTO,
-        MODE_CONFIRM_FIND,
-        MODE_CONFIRM_REPLACE
+    struct EditSnapshot {
+        std::string text;
+        DWORD selStart;
+        DWORD selEnd;
     };
 
-    enum ActionId {
-        ACT_FILE_NEW = 1,
-        ACT_FILE_OPEN,
-        ACT_FILE_SAVE,
-        ACT_FILE_SAVEAS,
-        ACT_FILE_EXIT,
-        ACT_EDIT_UNDO,
-        ACT_EDIT_REDO,
-        ACT_EDIT_CUT,
-        ACT_EDIT_COPY,
-        ACT_EDIT_PASTE,
-        ACT_EDIT_DELETE,
-        ACT_EDIT_SELECT_ALL,
-        ACT_EDIT_INDENT,
-        ACT_EDIT_UNINDENT,
-        ACT_EDIT_TABS_TO_SPACES,
-        ACT_EDIT_SPACES_TO_TABS,
-        ACT_SEARCH_GOTO,
-        ACT_SEARCH_FIND,
-        ACT_SEARCH_REPLACE
-    };
+    HINSTANCE hInstance_;
+    HWND hMainWnd_;
+    HWND hEditWnd_;
+    WNDPROC origEditProc_;
+    HFONT hFont_;
+    HWND hFindDlg_;
+    HWND hReplaceDlg_;
+    std::string cmdLine_;
+    std::string filePath_;
+    bool dirty_;
+    bool suppressChange_;
+    std::string lastFind_;
+    std::string lastReplace_;
+    int searchDir_; // 1 = DOWN (Find Next), -1 = UP (Find Prev)
+    std::vector<EditSnapshot> undoStack_;
+    size_t undoIndex_;
 
-    Buffer buffer;
-    ConsoleScreen screen;
-    Mode mode;
-    size_t cursorRow, cursorCol, rowOffset, colOffset;
-    int tabSize;
-    bool useTabsToIndent;
-    std::string promptText, statusMessage, lastSearch, lastReplace;
-    SearchDirection findDirection, replaceDirection;
-    size_t replaceMatchRow, replaceMatchCol, replaceCount;
-    bool replaceInSelection;
-    size_t replaceSelR1, replaceSelC1, replaceSelR2, replaceSelC2;
-    bool hasSearchMatch;
-    size_t searchMatchRow, searchMatchCol, searchMatchLen;
-    std::string clipboardText;
-    bool hasClipboard, hasSelection;
-    size_t selAnchorRow, selAnchorCol;
-    bool running;
-    std::vector<MenuDef> menus;
-    int activeMenu, activeItem;
-    bool dropdownOpen, altWasDown;
-
-    void initMenus() {
-        menus.clear();
-        MenuDef fileMenu;
-        fileMenu.title = "File";
-        fileMenu.xPos = 1;
-        {
-            MenuItem it;
-            it.label = "[N]ew";        it.actionId = ACT_FILE_NEW;    it.accel = 'N'; fileMenu.items.push_back(it);
-            it.label = "[O]pen...";    it.actionId = ACT_FILE_OPEN;   it.accel = 'O'; fileMenu.items.push_back(it);
-            it.label = "[S]ave";       it.actionId = ACT_FILE_SAVE;   it.accel = 'S'; fileMenu.items.push_back(it);
-            it.label = "Save [A]s..."; it.actionId = ACT_FILE_SAVEAS; it.accel = 'A'; fileMenu.items.push_back(it);
-            it.label = "E[x]it";       it.actionId = ACT_FILE_EXIT;   it.accel = 'X'; fileMenu.items.push_back(it);
+    bool registerWindowClass() {
+        WNDCLASSEXA wc;
+        ZeroMemory(&wc, sizeof(wc));
+        wc.cbSize        = sizeof(wc);
+        wc.style         = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc   = EditorApp::staticWndProc;
+        wc.cbClsExtra    = 0;
+        wc.cbWndExtra    = sizeof(LONG_PTR);
+        wc.hInstance     = hInstance_;
+        wc.hIcon         = LoadIconA(hInstance_, MAKEINTRESOURCEA(IDI_APP_ICON));
+        if (!wc.hIcon) {
+            wc.hIcon = LoadIconA(NULL, IDI_APPLICATION);
         }
-        menus.push_back(fileMenu);
-
-        MenuDef editMenu;
-        editMenu.title = "Edit";
-        editMenu.xPos = 9;
-        {
-            MenuItem it;
-            it.label = "[U]ndo";          it.actionId = ACT_EDIT_UNDO;           it.accel = 'U'; editMenu.items.push_back(it);
-            it.label = "[R]edo";          it.actionId = ACT_EDIT_REDO;           it.accel = 'R'; editMenu.items.push_back(it);
-            it.label = "C[u]t";           it.actionId = ACT_EDIT_CUT;            it.accel = 'U'; editMenu.items.push_back(it);
-            it.label = "[C]opy";          it.actionId = ACT_EDIT_COPY;           it.accel = 'C'; editMenu.items.push_back(it);
-            it.label = "[P]aste";         it.actionId = ACT_EDIT_PASTE;          it.accel = 'P'; editMenu.items.push_back(it);
-            it.label = "[D]el Line";      it.actionId = ACT_EDIT_DELETE;         it.accel = 'D'; editMenu.items.push_back(it);
-            it.label = "Select A[l]l";    it.actionId = ACT_EDIT_SELECT_ALL;     it.accel = 'L'; editMenu.items.push_back(it);
-            it.label = "[I]ndent";        it.actionId = ACT_EDIT_INDENT;         it.accel = 'I'; editMenu.items.push_back(it);
-            it.label = "Unin[d]ent";      it.actionId = ACT_EDIT_UNINDENT;       it.accel = 'D'; editMenu.items.push_back(it);
-            it.label = "[T]ab to Space";  it.actionId = ACT_EDIT_TABS_TO_SPACES; it.accel = 'T'; editMenu.items.push_back(it);
-            it.label = "[S]pace to Tab";  it.actionId = ACT_EDIT_SPACES_TO_TABS; it.accel = 'S'; editMenu.items.push_back(it);
-        }
-        menus.push_back(editMenu);
-
-        MenuDef searchMenu;
-        searchMenu.title = "Search";
-        searchMenu.xPos = 17;
-        {
-            MenuItem it;
-            it.label = "[G]o To Line..."; it.actionId = ACT_SEARCH_GOTO;    it.accel = 'G'; searchMenu.items.push_back(it);
-            it.label = "[F]ind...";      it.actionId = ACT_SEARCH_FIND;    it.accel = 'F'; searchMenu.items.push_back(it);
-            it.label = "[R]eplace...";   it.actionId = ACT_SEARCH_REPLACE; it.accel = 'R'; searchMenu.items.push_back(it);
-        }
-        menus.push_back(searchMenu);
+        wc.hCursor       = LoadCursorA(NULL, IDC_IBEAM);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        wc.lpszMenuName  = MAKEINTRESOURCEA(IDR_MAINMENU);
+        wc.lpszClassName = kWndClassName;
+        wc.hIconSm       = wc.hIcon;
+        return RegisterClassExA(&wc) != 0;
     }
 
-    void clearSelection() { hasSelection = false; }
-    void setSearchMatch(size_t row, size_t col, size_t len) {
-        hasSearchMatch = (len > 0);
-        searchMatchRow = row; searchMatchCol = col; searchMatchLen = len;
-    }
-    void clearSearchMatch() { hasSearchMatch = false; searchMatchLen = 0; }
-    bool isCellSearchMatched(size_t row, size_t col) const {
-        return hasSearchMatch && searchMatchLen > 0 && row == searchMatchRow &&
-               col >= searchMatchCol && col < searchMatchCol + searchMatchLen;
-    }
-    void startSelectionIfNeeded() {
-        if (!hasSelection) { hasSelection = true; selAnchorRow = cursorRow; selAnchorCol = cursorCol; }
-    }
-    void getNormalizedSelection(size_t& r1, size_t& c1, size_t& r2, size_t& c2) const {
-        r1 = selAnchorRow; c1 = selAnchorCol; r2 = cursorRow; c2 = cursorCol;
-        if (r1 > r2 || (r1 == r2 && c1 > c2)) { std::swap(r1, r2); std::swap(c1, c2); }
-    }
-    bool isCellSelected(size_t row, size_t col) const {
-        if (!hasSelection) return false;
-        size_t r1, c1, r2, c2;
-        getNormalizedSelection(r1, c1, r2, c2);
-        if (r1 == r2 && c1 == c2) return false;
-        if (row < r1 || row > r2) return false;
-        if (r1 == r2) return col >= c1 && col < c2;
-        if (row == r1) return col >= c1;
-        if (row == r2) return col < c2;
-        return true;
-    }
-    void indentSelectionOrLine() {
-        size_t r1 = cursorRow, c1 = cursorCol, r2 = cursorRow, c2 = cursorCol;
-        bool multi = false;
-        if (hasSelection) {
-            getNormalizedSelection(r1, c1, r2, c2);
-            if (r1 != r2 || c1 != c2) { multi = true; if (c2 == 0 && r2 > r1) r2--; }
-        }
-        buffer.indentLines(r1, r2, cursorRow, cursorCol, tabSize, useTabsToIndent);
-        if (multi) { hasSelection = true; selAnchorRow = r1; selAnchorCol = 0; cursorRow = r2; cursorCol = buffer.getLine(r2).size(); }
-        setStatus(multi ? "Indented selection." : "Indented line.");
-    }
-    void unindentSelectionOrLine() {
-        size_t r1 = cursorRow, c1 = cursorCol, r2 = cursorRow, c2 = cursorCol;
-        bool multi = false;
-        if (hasSelection) {
-            getNormalizedSelection(r1, c1, r2, c2);
-            if (r1 != r2 || c1 != c2) { multi = true; if (c2 == 0 && r2 > r1) r2--; }
-        }
-        size_t changed = buffer.unindentLines(r1, r2, cursorRow, cursorCol, tabSize);
-        if (multi) { hasSelection = true; selAnchorRow = r1; selAnchorCol = 0; cursorRow = r2; cursorCol = buffer.getLine(r2).size(); }
-        setStatus(changed > 0 ? (multi ? "Unindented selection." : "Unindented line.") : "Nothing to unindent.");
-    }
-    void deleteSelectionIfAny() {
-        if (!hasSelection) return;
-        size_t r1, c1, r2, c2;
-        getNormalizedSelection(r1, c1, r2, c2);
-        if (r1 != r2 || c1 != c2) buffer.deleteRange(r1, c1, r2, c2, cursorRow, cursorCol);
-        hasSelection = false;
-    }
-    void setStatus(const std::string& msg) { statusMessage = msg; }
-    void ensureCursorVisible() {
-        SHORT w = screen.getWidth(), h = screen.getHeight(), gutter = 6;
-        SHORT textWidth = (w > gutter + 1) ? (w - gutter) : 1;
-        SHORT textHeight = (h > 3) ? (h - 3) : 1;
-        if (cursorRow < rowOffset) rowOffset = cursorRow;
-        else if (cursorRow >= rowOffset + static_cast<size_t>(textHeight)) rowOffset = cursorRow - static_cast<size_t>(textHeight) + 1;
-        if (cursorCol < colOffset) colOffset = cursorCol;
-        else if (cursorCol >= colOffset + static_cast<size_t>(textWidth)) colOffset = cursorCol - static_cast<size_t>(textWidth) + 1;
-    }
-
-    void executeAction(int actionId) {
-        switch (actionId) {
-            case ACT_FILE_NEW: buffer.clearNew(); cursorRow = 0; cursorCol = 0; rowOffset = 0; colOffset = 0; clearSelection(); clearSearchMatch(); setStatus("New buffer."); break;
-            case ACT_FILE_OPEN: mode = MODE_PROMPT_OPEN; promptText = buffer.getFilename(); break;
-            case ACT_FILE_SAVE: if (buffer.saveToFile("")) setStatus("Saved file."); else { mode = MODE_PROMPT_SAVEAS; promptText.clear(); } break;
-            case ACT_FILE_SAVEAS: mode = MODE_PROMPT_SAVEAS; promptText = buffer.getFilename(); break;
-            case ACT_FILE_EXIT: running = false; break;
-            case ACT_EDIT_UNDO: if (buffer.undo(cursorRow, cursorCol)) { clearSelection(); setStatus("Undid last change."); } else setStatus("Nothing to undo."); break;
-            case ACT_EDIT_REDO: if (buffer.redo(cursorRow, cursorCol)) { clearSelection(); setStatus("Redid change."); } else setStatus("Nothing to redo."); break;
-            case ACT_EDIT_CUT:
-                if (hasSelection) {
-                    size_t r1, c1, r2, c2; getNormalizedSelection(r1, c1, r2, c2);
-                    if (r1 != r2 || c1 != c2) { clipboardText = buffer.getRangeText(r1, c1, r2, c2); hasClipboard = true; buffer.deleteRange(r1, c1, r2, c2, cursorRow, cursorCol); hasSelection = false; setStatus("Cut selection."); break; }
-                }
-                clipboardText = buffer.getLine(cursorRow) + "\n"; hasClipboard = true; buffer.deleteLine(cursorRow, cursorCol); hasSelection = false; setStatus("Cut line."); break;
-            case ACT_EDIT_COPY:
-                if (hasSelection) {
-                    size_t r1, c1, r2, c2; getNormalizedSelection(r1, c1, r2, c2);
-                    if (r1 != r2 || c1 != c2) { clipboardText = buffer.getRangeText(r1, c1, r2, c2); hasClipboard = true; setStatus("Copied selection."); break; }
-                }
-                clipboardText = buffer.getLine(cursorRow) + "\n"; hasClipboard = true; setStatus("Copied line."); break;
-            case ACT_EDIT_PASTE:
-                if (hasClipboard && !clipboardText.empty()) { deleteSelectionIfAny(); buffer.insertText(cursorRow, cursorCol, clipboardText); setStatus("Pasted."); }
-                else { setStatus("Clipboard empty."); } break;
-            case ACT_EDIT_DELETE:
-                if (hasSelection) { deleteSelectionIfAny(); setStatus("Deleted selection."); }
-                else { buffer.deleteLine(cursorRow, cursorCol); setStatus("Deleted line."); } break;
-            case ACT_EDIT_SELECT_ALL:
-                if (buffer.lineCount() > 0) { hasSelection = true; selAnchorRow = 0; selAnchorCol = 0; cursorRow = buffer.lineCount() - 1; cursorCol = buffer.getLine(cursorRow).size(); setStatus("Selected all."); } break;
-            case ACT_EDIT_INDENT: indentSelectionOrLine(); break;
-            case ACT_EDIT_UNINDENT: unindentSelectionOrLine(); break;
-            case ACT_EDIT_TABS_TO_SPACES: {
-                size_t r1 = 0, c1 = 0, r2 = 0, c2 = 0;
-                bool hasRange = false;
-                if (hasSelection) {
-                    getNormalizedSelection(r1, c1, r2, c2);
-                    if (r1 != r2 || c1 != c2) { hasRange = true; if (c2 == 0 && r2 > r1) r2--; }
-                }
-                size_t n = buffer.tabsToSpaces(r1, r2, hasRange, cursorRow, cursorCol, tabSize);
-                clearSelection();
-                char buf[96];
-                std::sprintf(buf, "Converted %lu tab(s) to spaces (tabsize=%d).", static_cast<unsigned long>(n), tabSize);
-                setStatus(buf);
-                break;
-            }
-            case ACT_EDIT_SPACES_TO_TABS: {
-                size_t r1 = 0, c1 = 0, r2 = 0, c2 = 0;
-                bool hasRange = false;
-                if (hasSelection) {
-                    getNormalizedSelection(r1, c1, r2, c2);
-                    if (r1 != r2 || c1 != c2) { hasRange = true; if (c2 == 0 && r2 > r1) r2--; }
-                }
-                size_t n = buffer.spacesToTabs(r1, r2, hasRange, cursorRow, cursorCol, tabSize);
-                clearSelection();
-                char buf[96];
-                std::sprintf(buf, "Converted %lu space run(s) to tabs (tabsize=%d).", static_cast<unsigned long>(n), tabSize);
-                setStatus(buf);
-                break;
-            }
-            case ACT_SEARCH_GOTO: mode = MODE_PROMPT_GOTO; promptText.clear(); break;
-            case ACT_SEARCH_FIND: findDirection = DIR_DOWN; mode = MODE_PROMPT_FIND; promptText = lastSearch; break;
-            case ACT_SEARCH_REPLACE:
-                replaceInSelection = false;
-                if (hasSelection) {
-                    size_t r1, c1, r2, c2; getNormalizedSelection(r1, c1, r2, c2);
-                    if (r1 != r2 || c1 != c2) { replaceInSelection = true; replaceSelR1 = r1; replaceSelC1 = c1; replaceSelR2 = r2; replaceSelC2 = c2; }
-                }
-                replaceDirection = DIR_DOWN; mode = MODE_PROMPT_REPLACE_FIND; promptText = lastSearch; break;
-        }
-    }
-
-    void renderDropdown(WORD attrBox, WORD attrItem, WORD attrSelected) {
-        if (mode != MODE_MENU || !dropdownOpen) return;
-        const MenuDef& menu = menus[activeMenu];
-        size_t maxLen = 0;
-        for (size_t i = 0; i < menu.items.size(); ++i) if (menu.items[i].label.size() > maxLen) maxLen = menu.items[i].label.size();
-        SHORT boxW = static_cast<SHORT>(maxLen + 4), boxH = static_cast<SHORT>(menu.items.size() + 2), boxX = menu.xPos;
-        if (boxX + boxW > screen.getWidth()) { boxX = screen.getWidth() - boxW; if (boxX < 0) boxX = 0; }
-        SHORT boxY = 1;
-        screen.fillRect(boxX, boxY, boxW, boxH, attrBox);
-        std::string border = "+" + std::string(static_cast<size_t>(boxW - 2), '-') + "+";
-        screen.writeText(boxX, boxY, border, attrBox);
-        screen.writeText(boxX, boxY + boxH - 1, border, attrBox);
-        for (size_t i = 0; i < menu.items.size(); ++i) {
-            SHORT rowY = boxY + 1 + static_cast<SHORT>(i);
-            WORD attr = (static_cast<int>(i) == activeItem) ? attrSelected : attrItem;
-            screen.writeText(boxX, rowY, "|", attrBox);
-            screen.writeText(boxX + boxW - 1, rowY, "|", attrBox);
-            std::string padded = " " + menu.items[i].label;
-            if (padded.size() < static_cast<size_t>(boxW - 2)) padded.append(static_cast<size_t>(boxW - 2) - padded.size(), ' ');
-            else if (padded.size() > static_cast<size_t>(boxW - 2)) padded.resize(static_cast<size_t>(boxW - 2));
-            screen.writeText(boxX + 1, rowY, padded, attr);
-        }
-    }
-
-    void render() {
-        screen.refreshSize();
-        ensureCursorVisible();
-        SHORT w = screen.getWidth(), h = screen.getHeight(), gutter = 6;
-        SHORT textHeight = (h > 3) ? (h - 3) : 1;
-        const WORD ATTR_MENU = BACKGROUND_RED | BACKGROUND_GREEN | BACKGROUND_BLUE | FOREGROUND_INTENSITY;
-        const WORD ATTR_MENU_SEL = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY;
-        const WORD ATTR_TITLE = BACKGROUND_BLUE | FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY;
-        const WORD ATTR_TEXT = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE;
-        const WORD ATTR_GUTTER = FOREGROUND_GREEN | FOREGROUND_INTENSITY;
-        const WORD ATTR_STATUS = BACKGROUND_BLUE | FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY;
-        const WORD ATTR_DROP_BOX = BACKGROUND_RED | BACKGROUND_GREEN | BACKGROUND_BLUE;
-        const WORD ATTR_DROP_ITEM = BACKGROUND_RED | BACKGROUND_GREEN | BACKGROUND_BLUE;
-        const WORD ATTR_DROP_SEL = FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY;
-
-        screen.clear(ATTR_TEXT);
-        screen.fillRow(0, ATTR_MENU);
-        for (size_t i = 0; i < menus.size(); ++i) {
-            WORD attr = (mode == MODE_MENU && static_cast<int>(i) == activeMenu) ? ATTR_MENU_SEL : ATTR_MENU;
-            screen.writeText(menus[i].xPos, 0, " " + menus[i].title + " ", attr);
-        }
-        std::string hint = "Alt:Menu";
-        if (w > static_cast<SHORT>(hint.size() + 2)) screen.writeText(w - static_cast<SHORT>(hint.size()) - 1, 0, hint, ATTR_MENU);
-
-        screen.fillRow(1, ATTR_TITLE);
-        std::string title = " BTE Text Editor - " + (buffer.getFilename().empty() ? std::string("[No Name]") : buffer.getFilename());
-        if (buffer.isDirty()) title += " *";
-        screen.writeText(0, 1, title, ATTR_TITLE);
-
-        for (SHORT y = 0; y < textHeight; ++y) {
-            size_t fileRow = rowOffset + static_cast<size_t>(y);
-            SHORT screenY = y + 2;
-            if (fileRow < buffer.lineCount()) {
-                char numBuf[16];
-                std::sprintf(numBuf, "%4lu ", static_cast<unsigned long>(fileRow + 1));
-                screen.writeText(0, screenY, numBuf, ATTR_GUTTER);
-                const std::string& line = buffer.getLine(fileRow);
-                const WORD ATTR_SEL = BACKGROUND_BLUE | FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY;
-                const WORD ATTR_MATCH = BACKGROUND_RED | BACKGROUND_GREEN | FOREGROUND_INTENSITY;
-                const WORD ATTR_REPLACE_MATCH = BACKGROUND_GREEN | FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_INTENSITY;
-                SHORT textWidth = (w > gutter) ? (w - gutter) : 0;
-                size_t visCol = 0;
-                SHORT vx = 0;
-                for (size_t col = 0; col < line.size() && vx < textWidth; ++col) {
-                    char ch = line[col];
-                    size_t span = 1;
-                    if (ch == '\t') {
-                        span = static_cast<size_t>(tabSize - static_cast<int>(visCol % static_cast<size_t>(tabSize)));
-                        if (span == 0) span = static_cast<size_t>(tabSize);
-                    }
-                    WORD attr = ATTR_TEXT;
-                    if ((mode == MODE_CONFIRM_REPLACE || mode == MODE_CONFIRM_FIND) &&
-                        fileRow == replaceMatchRow && col >= replaceMatchCol && col < replaceMatchCol + lastSearch.size()) attr = ATTR_REPLACE_MATCH;
-                    else if (isCellSelected(fileRow, col)) attr = ATTR_SEL;
-                    else if (isCellSearchMatched(fileRow, col)) attr = ATTR_MATCH;
-
-                    for (size_t s = 0; s < span && vx < textWidth; ++s) {
-                        if (visCol + s >= colOffset) {
-                            char outCh = (ch == '\t') ? ' ' : ch;
-                            screen.writeText(gutter + vx, screenY, std::string(1, outCh), attr);
-                            vx++;
-                        }
-                    }
-                    visCol += span;
-                }
-                if (vx < textWidth && isCellSelected(fileRow, line.size())) {
-                    screen.writeText(gutter + vx, screenY, " ", ATTR_SEL);
-                }
-            } else screen.writeText(0, screenY, "   ~ ", ATTR_GUTTER);
-        }
-
-        SHORT bottomY = h - 1;
-        if (mode == MODE_MENU) {
-            screen.fillRow(bottomY, ATTR_STATUS);
-            screen.writeText(0, bottomY, " Left/Right:Menu  Up/Down:Item  [Key]:Run  Enter:Select  Esc:Close", ATTR_STATUS);
-            renderDropdown(ATTR_DROP_BOX, ATTR_DROP_ITEM, ATTR_DROP_SEL);
-            screen.present(menus[activeMenu].xPos, 0, false);
+    static LRESULT CALLBACK staticWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        EditorApp* self = NULL;
+        if (msg == WM_NCCREATE) {
+            CREATESTRUCTA* cs = reinterpret_cast<CREATESTRUCTA*>(lParam);
+            self = reinterpret_cast<EditorApp*>(cs->lpCreateParams);
+            SetWindowLongPtrA(hWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            self->hMainWnd_ = hWnd;
         } else {
-            screen.fillRow(bottomY, ATTR_STATUS);
-            char posBuf[120];
-            std::sprintf(posBuf, "Ln %lu, Col %lu | %s TS:%d | U:%c R:%c | Alt:Menu  Alt+F:File  Alt+E:Edit  Alt+S:Search",
-                         static_cast<unsigned long>(cursorRow + 1), static_cast<unsigned long>(cursorCol + 1),
-                         useTabsToIndent ? "TAB" : "SPC", tabSize, buffer.canUndo() ? 'Y' : '-', buffer.canRedo() ? 'Y' : '-');
-            screen.writeText(0, bottomY, statusMessage.empty() ? std::string(posBuf) : statusMessage, ATTR_STATUS);
-            size_t curVis = 0;
-            if (cursorRow < buffer.lineCount()) {
-                const std::string& curLine = buffer.getLine(cursorRow);
-                size_t limit = (cursorCol < curLine.size()) ? cursorCol : curLine.size();
-                for (size_t c = 0; c < limit; ++c) {
-                    if (curLine[c] == '\t') {
-                        size_t span = static_cast<size_t>(tabSize - static_cast<int>(curVis % static_cast<size_t>(tabSize)));
-                        if (span == 0) span = static_cast<size_t>(tabSize);
-                        curVis += span;
-                    } else {
-                        curVis++;
-                    }
-                }
-            }
-            SHORT curX = gutter + static_cast<SHORT>((curVis >= colOffset) ? (curVis - colOffset) : 0);
-            SHORT curY = 2;
-            if (cursorRow >= rowOffset) {
-                size_t relRow = cursorRow - rowOffset;
-                if (relRow >= static_cast<size_t>(textHeight)) relRow = static_cast<size_t>(textHeight - 1);
-                curY = static_cast<SHORT>(2 + relRow);
-            }
-            screen.present(curX, curY, true);
+            self = reinterpret_cast<EditorApp*>(GetWindowLongPtrA(hWnd, GWLP_USERDATA));
         }
+        if (self) {
+            return self->wndProc(hWnd, msg, wParam, lParam);
+        }
+        return DefWindowProcA(hWnd, msg, wParam, lParam);
     }
 
-    void handleMenuKey(WORD vk, char ch) {
-        if (vk == VK_ESCAPE) { mode = MODE_EDIT; dropdownOpen = false; return; }
-        if (vk == VK_LEFT) { activeMenu = (activeMenu - 1 + static_cast<int>(menus.size())) % static_cast<int>(menus.size()); activeItem = 0; return; }
-        if (vk == VK_RIGHT) { activeMenu = (activeMenu + 1) % static_cast<int>(menus.size()); activeItem = 0; return; }
-        if (vk == VK_DOWN) { dropdownOpen = true; activeItem = (activeItem + 1) % static_cast<int>(menus[activeMenu].items.size()); return; }
-        if (vk == VK_UP) { dropdownOpen = true; int n = static_cast<int>(menus[activeMenu].items.size()); activeItem = (activeItem - 1 + n) % n; return; }
-        if (vk == VK_RETURN) { int actionId = menus[activeMenu].items[activeItem].actionId; mode = MODE_EDIT; dropdownOpen = false; executeAction(actionId); return; }
-        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
-        const std::vector<MenuItem>& items = menus[activeMenu].items;
-        for (size_t i = 0; i < items.size(); ++i) {
-            if (items[i].accel == ch) { int actionId = items[i].actionId; mode = MODE_EDIT; dropdownOpen = false; executeAction(actionId); return; }
-        }
-    }
-
-    void handleKeyEvent(const KEY_EVENT_RECORD& ke) {
-        DWORD ctrl = ke.dwControlKeyState;
-        bool altDown = (ctrl & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0;
-        bool ctrlPressed = (ctrl & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
-        bool shiftPressed = (ctrl & SHIFT_PRESSED) != 0;
-        if (!ke.bKeyDown) {
-            if (altWasDown && !altDown && ke.wVirtualKeyCode == VK_MENU && mode == MODE_EDIT) { mode = MODE_MENU; dropdownOpen = true; activeItem = 0; }
-            altWasDown = altDown; return;
-        }
-        altWasDown = altDown;
-        WORD vk = ke.wVirtualKeyCode; char ch = ke.uChar.AsciiChar;
-        if (mode == MODE_MENU) { handleMenuKey(vk, ch); return; }
-        statusMessage.clear();
-        if (altDown && !ctrlPressed) {
-            if (vk == 'F') { activeMenu = 0; activeItem = 0; mode = MODE_MENU; dropdownOpen = true; return; }
-            if (vk == 'E') { activeMenu = 1; activeItem = 0; mode = MODE_MENU; dropdownOpen = true; return; }
-            if (vk == 'S') { activeMenu = 2; activeItem = 0; mode = MODE_MENU; dropdownOpen = true; return; }
-        }
-        switch (vk) {
-            case VK_ESCAPE: clearSelection(); break;
-            case VK_UP: if (shiftPressed) startSelectionIfNeeded(); else clearSelection(); if (cursorRow > 0) { cursorRow--; if (cursorCol > buffer.getLine(cursorRow).size()) cursorCol = buffer.getLine(cursorRow).size(); } break;
-            case VK_DOWN: if (shiftPressed) startSelectionIfNeeded(); else clearSelection(); if (cursorRow + 1 < buffer.lineCount()) { cursorRow++; if (cursorCol > buffer.getLine(cursorRow).size()) cursorCol = buffer.getLine(cursorRow).size(); } break;
-            case VK_LEFT: if (shiftPressed) startSelectionIfNeeded(); else clearSelection(); if (cursorCol > 0) cursorCol--; else if (cursorRow > 0) { cursorRow--; cursorCol = buffer.getLine(cursorRow).size(); } break;
-            case VK_RIGHT: if (shiftPressed) startSelectionIfNeeded(); else clearSelection(); if (cursorCol < buffer.getLine(cursorRow).size()) cursorCol++; else if (cursorRow + 1 < buffer.lineCount()) { cursorRow++; cursorCol = 0; } break;
-            case VK_HOME: if (shiftPressed) startSelectionIfNeeded(); else clearSelection(); cursorCol = 0; break;
-            case VK_END: if (shiftPressed) startSelectionIfNeeded(); else clearSelection(); cursorCol = buffer.getLine(cursorRow).size(); break;
-            case VK_PRIOR: {
-                if (shiftPressed) startSelectionIfNeeded(); else clearSelection();
-                SHORT h = screen.getHeight();
-                size_t pageRows = (h > 3) ? static_cast<size_t>(h - 3) : 1;
-                if (cursorRow > pageRows) cursorRow -= pageRows;
-                else cursorRow = 0;
-                if (rowOffset > pageRows) rowOffset -= pageRows;
-                else rowOffset = 0;
-                if (cursorCol > buffer.getLine(cursorRow).size()) cursorCol = buffer.getLine(cursorRow).size();
-                break;
+    static LRESULT CALLBACK editSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        EditorApp* self = reinterpret_cast<EditorApp*>(GetPropA(hWnd, "BteAppPtr"));
+        if (self) {
+            if (msg == WM_GETDLGCODE) {
+                return DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTTAB;
             }
-            case VK_NEXT: {
-                if (shiftPressed) startSelectionIfNeeded(); else clearSelection();
-                SHORT h = screen.getHeight();
-                size_t pageRows = (h > 3) ? static_cast<size_t>(h - 3) : 1;
-                size_t lastRow = buffer.lineCount() - 1;
-                cursorRow += pageRows;
-                if (cursorRow > lastRow) cursorRow = lastRow;
-                rowOffset += pageRows;
-                if (rowOffset > lastRow) rowOffset = lastRow;
-                if (cursorCol > buffer.getLine(cursorRow).size()) cursorCol = buffer.getLine(cursorRow).size();
-                break;
-            }
-            case VK_BACK: if (hasSelection) deleteSelectionIfAny(); else buffer.backspace(cursorRow, cursorCol); break;
-            case VK_DELETE: if (hasSelection) deleteSelectionIfAny(); else buffer.deleteChar(cursorRow, cursorCol); break;
-            case VK_RETURN: deleteSelectionIfAny(); buffer.insertNewline(cursorRow, cursorCol); break;
-            case VK_TAB:
-                if (shiftPressed) {
-                    unindentSelectionOrLine();
-                } else if (hasSelection) {
-                    size_t r1, c1, r2, c2; getNormalizedSelection(r1, c1, r2, c2);
-                    if (r1 != r2 || c1 != c2) {
-                        indentSelectionOrLine();
-                    } else {
-                        deleteSelectionIfAny();
-                        if (useTabsToIndent) {
-                            buffer.insertChar(cursorRow, cursorCol, '\t');
-                            cursorCol++;
-                        } else {
-                            int pad = tabSize - static_cast<int>(cursorCol % static_cast<size_t>(tabSize));
-                            if (pad <= 0) pad = tabSize;
-                            for (int i = 0; i < pad; ++i) { buffer.insertChar(cursorRow, cursorCol, ' '); cursorCol++; }
-                        }
-                    }
+            if (msg == WM_KEYDOWN && wParam == VK_TAB) {
+                bool shift = ((GetKeyState(VK_SHIFT) & 0x8000) != 0) ||
+                             ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
+                if (shift) {
+                    self->editUnindent();
                 } else {
-                    if (useTabsToIndent) {
-                        buffer.insertChar(cursorRow, cursorCol, '\t');
-                        cursorCol++;
-                    } else {
-                        int pad = tabSize - static_cast<int>(cursorCol % static_cast<size_t>(tabSize));
-                        if (pad <= 0) pad = tabSize;
-                        for (int i = 0; i < pad; ++i) { buffer.insertChar(cursorRow, cursorCol, ' '); cursorCol++; }
-                    }
+                    self->editIndent();
                 }
-                break;
-            default:
-                if (!ctrlPressed && !altDown && ch >= 32 && ch < 127) { deleteSelectionIfAny(); buffer.insertChar(cursorRow, cursorCol, ch); cursorCol++; }
-                break;
+                return 0;
+            }
+            if (msg == WM_CHAR && (wParam == '\t' || wParam == '\r')) {
+                return 0;
+            }
+            if (msg == WM_KEYDOWN && wParam == VK_RETURN) {
+                bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                bool alt  = (GetKeyState(VK_MENU) & 0x8000) != 0;
+                if (!ctrl && !alt) {
+                    self->editAutoIndent();
+                    return 0;
+                }
+            }
+            if (msg == WM_NCDESTROY) {
+                RemovePropA(hWnd, "BteAppPtr");
+            }
+            if (self->origEditProc_) {
+                return CallWindowProcA(self->origEditProc_, hWnd, msg, wParam, lParam);
+            }
         }
+        return DefWindowProcA(hWnd, msg, wParam, lParam);
     }
 
-public:
-    Editor()
-        : mode(MODE_EDIT), cursorRow(0), cursorCol(0), rowOffset(0), colOffset(0), tabSize(4), useTabsToIndent(true),
-          findDirection(DIR_DOWN), replaceDirection(DIR_DOWN), replaceMatchRow(0), replaceMatchCol(0),
-          replaceCount(0), replaceInSelection(false), replaceSelR1(0), replaceSelC1(0), replaceSelR2(0),
-          replaceSelC2(0), hasSearchMatch(false), searchMatchRow(0), searchMatchCol(0), searchMatchLen(0),
-          hasClipboard(false), hasSelection(false), selAnchorRow(0), selAnchorCol(0), running(true),
-          activeMenu(0), activeItem(0), dropdownOpen(false), altWasDown(false) {
-        initMenus();
+    LRESULT wndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        switch (msg) {
+            case WM_CREATE:
+                createEditControl(hWnd);
+                pushUndoSnapshot();
+                return 0;
+
+            case WM_SIZE:
+                if (hEditWnd_) {
+                    MoveWindow(hEditWnd_, 0, 0, LOWORD(lParam), HIWORD(lParam), TRUE);
+                }
+                return 0;
+
+            case WM_SETFOCUS:
+                if (hEditWnd_) {
+                    SetFocus(hEditWnd_);
+                }
+                return 0;
+
+            case WM_COMMAND:
+                return handleCommand(wParam, lParam);
+
+            case WM_CLOSE:
+                if (!confirmDiscardChanges()) {
+                    return 0;
+                }
+                DestroyWindow(hWnd);
+                return 0;
+
+            case WM_DESTROY:
+                PostQuitMessage(0);
+                return 0;
+        }
+        return DefWindowProcA(hWnd, msg, wParam, lParam);
     }
 
-    int run(int argc, char* argv[]) {
-        if (argc >= 2 && !buffer.loadFromFile(argv[1])) setStatus("New file: " + std::string(argv[1]));
-        if (!screen.init()) { std::fprintf(stderr, "Failed to initialize Win32 Console.\n"); return 1; }
-        while (running) {
-            render();
-            INPUT_RECORD ir; DWORD readCount = 0;
-            if (!ReadConsoleInputA(screen.getInputHandle(), &ir, 1, &readCount) || readCount == 0) continue;
-            if (ir.EventType == KEY_EVENT) handleKeyEvent(ir.Event.KeyEvent);
-            else if (ir.EventType == WINDOW_BUFFER_SIZE_EVENT) screen.refreshSize();
+    void createEditControl(HWND parent) {
+        RECT rc;
+        GetClientRect(parent, &rc);
+
+        hEditWnd_ = CreateWindowExA(
+            WS_EX_CLIENTEDGE,
+            "EDIT",
+            "",
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL |
+            ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_NOHIDESEL,
+            0, 0, rc.right, rc.bottom,
+            parent,
+            reinterpret_cast<HMENU>(1),
+            hInstance_,
+            NULL
+        );
+
+        SetPropA(hEditWnd_, "BteAppPtr", this);
+        origEditProc_ = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrA(hEditWnd_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(EditorApp::editSubclassProc))
+        );
+
+        hFont_ = CreateFontA(
+            -16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            ANSI_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas"
+        );
+        if (!hFont_) {
+            hFont_ = static_cast<HFONT>(GetStockObject(ANSI_FIXED_FONT));
         }
-        screen.restore();
+        SendMessageA(hEditWnd_, WM_SETFONT, reinterpret_cast<WPARAM>(hFont_), TRUE);
+        SendMessageA(hEditWnd_, EM_SETLIMITTEXT, 0, 0);
+        DWORD tabStop = 16; // 4 dialog units per tab stop
+        SendMessageA(hEditWnd_, EM_SETTABSTOPS, 1, reinterpret_cast<LPARAM>(&tabStop));
+    }
+
+    bool handleAccelerator(const MSG* msg) {
+        if (msg->message != WM_KEYDOWN && msg->message != WM_SYSKEYDOWN) {
+            return false;
+        }
+        bool ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        bool alt   = (GetKeyState(VK_MENU) & 0x8000) != 0;
+
+        if (alt) {
+            return false;
+        }
+
+        if (ctrl && !shift) {
+            switch (msg->wParam) {
+                case 'N': fileNew(); return true;
+                case 'O': fileOpen(); return true;
+                case 'S': fileSave(false); return true;
+                case 'Q': SendMessageA(hMainWnd_, WM_CLOSE, 0, 0); return true;
+                case 'C': editCopy(); return true;
+                case 'X': editCut(); return true;
+                case 'V': editPaste(); return true;
+                case 'A': editSelectAll(); return true;
+                case 'Z': editUndo(); return true;
+                case 'Y': editRedo(); return true;
+                case 'G': openGoToDialog(); return true;
+                case 'F': openFindDialog(); return true;
+                case 'R': openReplaceDialog(); return true;
+            }
+        }
+
+        return false;
+    }
+
+    LRESULT handleCommand(WPARAM wParam, LPARAM lParam) {
+        WORD id   = LOWORD(wParam);
+        WORD code = HIWORD(wParam);
+
+        if (reinterpret_cast<HWND>(lParam) == hEditWnd_ && code == EN_CHANGE) {
+            if (!suppressChange_) {
+                dirty_ = true;
+                pushUndoSnapshot();
+                updateTitle();
+            }
+            return 0;
+        }
+
+        switch (id) {
+            case IDM_FILE_NEW:       fileNew(); break;
+            case IDM_FILE_OPEN:      fileOpen(); break;
+            case IDM_FILE_SAVE:      fileSave(false); break;
+            case IDM_FILE_SAVEAS:    fileSave(true); break;
+            case IDM_FILE_EXIT:      SendMessageA(hMainWnd_, WM_CLOSE, 0, 0); break;
+
+            case IDM_EDIT_UNDO:      editUndo(); break;
+            case IDM_EDIT_REDO:      editRedo(); break;
+            case IDM_EDIT_CUT:       editCut(); break;
+            case IDM_EDIT_COPY:      editCopy(); break;
+            case IDM_EDIT_PASTE:     editPaste(); break;
+            case IDM_EDIT_SELECTALL: editSelectAll(); break;
+            case IDM_EDIT_INDENT:    editIndent(); break;
+            case IDM_EDIT_UNINDENT:  editUnindent(); break;
+            case IDM_EDIT_GOTO:      openGoToDialog(); break;
+            case IDM_EDIT_FIND:      openFindDialog(); break;
+            case IDM_EDIT_REPLACE:   openReplaceDialog(); break;
+        }
         return 0;
     }
+
+    std::string getEditorText() const {
+        int len = GetWindowTextLengthA(hEditWnd_);
+        if (len <= 0) {
+            return std::string();
+        }
+        std::string buf(static_cast<size_t>(len), '\0');
+        GetWindowTextA(hEditWnd_, &buf[0], len + 1);
+        return buf;
+    }
+
+    void setEditorText(const std::string& text, bool keepUndoReset = false) {
+        suppressChange_ = true;
+        SetWindowTextA(hEditWnd_, text.c_str());
+        DWORD tabStop = 16;
+        SendMessageA(hEditWnd_, EM_SETTABSTOPS, 1, reinterpret_cast<LPARAM>(&tabStop));
+        suppressChange_ = false;
+        if (keepUndoReset) {
+            undoStack_.clear();
+            undoIndex_ = 0;
+            pushUndoSnapshot();
+        }
+    }
+
+    void getSelection(DWORD& start, DWORD& end) const {
+        SendMessageA(hEditWnd_, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    }
+
+    void setSelection(DWORD start, DWORD end) {
+        SendMessageA(hEditWnd_, EM_SETSEL, static_cast<WPARAM>(start), static_cast<LPARAM>(end));
+        SendMessageA(hEditWnd_, EM_SCROLLCARET, 0, 0);
+    }
+
+    void pushUndoSnapshot() {
+        EditSnapshot snap;
+        snap.text = getEditorText();
+        getSelection(snap.selStart, snap.selEnd);
+
+        if (!undoStack_.empty() && undoIndex_ < undoStack_.size()) {
+            if (undoStack_[undoIndex_ - 1].text == snap.text) {
+                return;
+            }
+            undoStack_.erase(undoStack_.begin() + static_cast<std::ptrdiff_t>(undoIndex_), undoStack_.end());
+        }
+        undoStack_.push_back(snap);
+        undoIndex_ = undoStack_.size();
+    }
+
+    void editUndo() {
+        if (undoIndex_ <= 1) {
+            return;
+        }
+        --undoIndex_;
+        const EditSnapshot& snap = undoStack_[undoIndex_ - 1];
+        suppressChange_ = true;
+        SetWindowTextA(hEditWnd_, snap.text.c_str());
+        SendMessageA(hEditWnd_, EM_SETSEL, snap.selStart, snap.selEnd);
+        SendMessageA(hEditWnd_, EM_SCROLLCARET, 0, 0);
+        suppressChange_ = false;
+        dirty_ = (undoIndex_ != 1) || !filePath_.empty();
+        updateTitle();
+    }
+
+    void editRedo() {
+        if (undoIndex_ >= undoStack_.size()) {
+            return;
+        }
+        ++undoIndex_;
+        const EditSnapshot& snap = undoStack_[undoIndex_ - 1];
+        suppressChange_ = true;
+        SetWindowTextA(hEditWnd_, snap.text.c_str());
+        SendMessageA(hEditWnd_, EM_SETSEL, snap.selStart, snap.selEnd);
+        SendMessageA(hEditWnd_, EM_SCROLLCARET, 0, 0);
+        suppressChange_ = false;
+        dirty_ = true;
+        updateTitle();
+    }
+
+    void editCut() {
+        SendMessageA(hEditWnd_, WM_CUT, 0, 0);
+    }
+
+    void editCopy() {
+        SendMessageA(hEditWnd_, WM_COPY, 0, 0);
+    }
+
+    void editPaste() {
+        SendMessageA(hEditWnd_, WM_PASTE, 0, 0);
+    }
+
+    void editSelectAll() {
+        int len = GetWindowTextLengthA(hEditWnd_);
+        setSelection(0, static_cast<DWORD>(len));
+    }
+
+    void editIndent() {
+        std::string text = getEditorText();
+        DWORD selStart = 0, selEnd = 0;
+        getSelection(selStart, selEnd);
+
+        if (selStart == selEnd) {
+            const char* indent = "\t";
+            suppressChange_ = true;
+            SendMessageA(hEditWnd_, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(indent));
+            suppressChange_ = false;
+            dirty_ = true;
+            pushUndoSnapshot();
+            updateTitle();
+            return;
+        }
+
+        size_t lineStart = text.rfind('\n', selStart > 0 ? selStart - 1 : 0);
+        lineStart = (lineStart == std::string::npos) ? 0 : lineStart + 1;
+
+        size_t lineEnd = text.find('\n', selEnd);
+        lineEnd = (lineEnd == std::string::npos) ? text.size() : lineEnd;
+
+        std::string before = text.substr(0, lineStart);
+        std::string block  = text.substr(lineStart, lineEnd - lineStart);
+        std::string after  = text.substr(lineEnd);
+
+        std::string indented;
+        indented.reserve(block.size() + 16);
+        indented.push_back('\t');
+        for (size_t i = 0; i < block.size(); ++i) {
+            indented.push_back(block[i]);
+            if (block[i] == '\n' && i + 1 < block.size()) {
+                indented.push_back('\t');
+            }
+        }
+
+        setEditorText(before + indented + after, false);
+        dirty_ = true;
+        pushUndoSnapshot();
+        updateTitle();
+        setSelection(static_cast<DWORD>(lineStart), static_cast<DWORD>(lineStart + indented.size()));
+    }
+
+    void editUnindent() {
+        std::string text = getEditorText();
+        DWORD selStart = 0, selEnd = 0;
+        getSelection(selStart, selEnd);
+
+        size_t lineStart = text.rfind('\n', selStart > 0 ? selStart - 1 : 0);
+        lineStart = (lineStart == std::string::npos) ? 0 : lineStart + 1;
+
+        size_t lineEnd = text.find('\n', selEnd);
+        lineEnd = (lineEnd == std::string::npos) ? text.size() : lineEnd;
+
+        std::string before = text.substr(0, lineStart);
+        std::string block  = text.substr(lineStart, lineEnd - lineStart);
+        std::string after  = text.substr(lineEnd);
+
+        auto stripLeadingIndent = [](const std::string& line) {
+            if (!line.empty() && line[0] == '\t') {
+                return line.substr(1);
+            }
+            return line;
+        };
+
+        std::string unindented;
+        size_t removedFirst = 0;
+        size_t removedTotal = 0;
+        size_t pos = 0;
+        size_t lineIdx = 0;
+        while (pos <= block.size()) {
+            size_t nl = block.find('\n', pos);
+            std::string line = (nl == std::string::npos) ? block.substr(pos) : block.substr(pos, nl - pos);
+
+            size_t removed = (!line.empty() && line[0] == '\t') ? 1 : 0;
+            if (lineIdx == 0) {
+                removedFirst = removed;
+            }
+            removedTotal += removed;
+
+            unindented += stripLeadingIndent(line);
+            if (nl == std::string::npos) {
+                break;
+            }
+            unindented.push_back('\n');
+            pos = nl + 1;
+            ++lineIdx;
+        }
+
+        setEditorText(before + unindented + after, false);
+        dirty_ = true;
+        pushUndoSnapshot();
+        updateTitle();
+        if (selStart == selEnd) {
+            size_t adj = (selStart > lineStart) ? std::min<size_t>(removedFirst, selStart - lineStart) : 0;
+            DWORD nextPos = static_cast<DWORD>(selStart - adj);
+            setSelection(nextPos, nextPos);
+        } else {
+            size_t adjStart = (selStart > lineStart) ? std::min<size_t>(removedFirst, selStart - lineStart) : 0;
+            size_t newStart = selStart - adjStart;
+            size_t newEnd = (selEnd >= lineStart + removedTotal) ? (selEnd - removedTotal) : lineStart;
+            if (newEnd < newStart) {
+                newEnd = newStart;
+            }
+            setSelection(static_cast<DWORD>(newStart), static_cast<DWORD>(newEnd));
+        }
+    }
+
+    void editAutoIndent() {
+        std::string text = getEditorText();
+        DWORD selStart = 0, selEnd = 0;
+        getSelection(selStart, selEnd);
+
+        size_t anchor = static_cast<size_t>(selStart < selEnd ? selStart : selEnd);
+        if (anchor > text.size()) {
+            anchor = text.size();
+        }
+
+        size_t lineStart = text.rfind('\n', anchor > 0 ? anchor - 1 : 0);
+        lineStart = (lineStart == std::string::npos) ? 0 : lineStart + 1;
+
+        size_t lineEnd = text.find('\n', anchor);
+        if (lineEnd == std::string::npos) {
+            lineEnd = text.size();
+        }
+
+        size_t indentEnd = lineStart;
+        while (indentEnd < lineEnd && (text[indentEnd] == '\t' || text[indentEnd] == ' ')) {
+            ++indentEnd;
+        }
+        std::string indent = text.substr(lineStart, indentEnd - lineStart);
+
+        // If the line before the caret is only indentation, do not carry it forward.
+        if (indentEnd == lineEnd && anchor >= lineEnd) {
+            indent.clear();
+        }
+
+        // Check if the character immediately before the selection is '{' for one extra tab.
+        size_t checkPos = anchor;
+        while (checkPos > lineStart && (text[checkPos - 1] == ' ' || text[checkPos - 1] == '\t')) {
+            --checkPos;
+        }
+        if (checkPos > lineStart && text[checkPos - 1] == '{') {
+            indent.push_back('\t');
+        }
+
+        std::string insertion = "\r\n" + indent;
+
+        suppressChange_ = true;
+        SendMessageA(hEditWnd_, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(insertion.c_str()));
+        suppressChange_ = false;
+        dirty_ = true;
+        pushUndoSnapshot();
+        updateTitle();
+    }
+
+    bool confirmDiscardChanges() {
+        if (!dirty_) {
+            return true;
+        }
+        int res = MessageBoxA(
+            hMainWnd_,
+            "Do you want to save changes to the current file?",
+            kAppTitle,
+            MB_YESNOCANCEL | MB_ICONQUESTION
+        );
+        if (res == IDCANCEL) {
+            return false;
+        }
+        if (res == IDYES) {
+            return fileSave(false);
+        }
+        return true;
+    }
+
+    void fileNew() {
+        if (!confirmDiscardChanges()) {
+            return;
+        }
+        filePath_.clear();
+        dirty_ = false;
+        setEditorText("", true);
+        updateTitle();
+    }
+
+    static std::string extractFirstArg(const std::string& raw) {
+        size_t i = 0;
+        while (i < raw.size() && (raw[i] == ' ' || raw[i] == '\t')) {
+            ++i;
+        }
+        if (i >= raw.size()) {
+            return std::string();
+        }
+        if (raw[i] == '"') {
+            ++i;
+            size_t end = raw.find('"', i);
+            if (end == std::string::npos) {
+                return raw.substr(i);
+            }
+            return raw.substr(i, end - i);
+        }
+        size_t end = i;
+        while (end < raw.size() && raw[end] != ' ' && raw[end] != '\t') {
+            ++end;
+        }
+        return raw.substr(i, end - i);
+    }
+
+    void openFileFromCommandLine() {
+        std::string target = extractFirstArg(cmdLine_);
+        if (target.empty()) {
+            return;
+        }
+        std::ifstream ifs(target.c_str(), std::ios::binary);
+        if (!ifs) {
+            std::string msg = "Failed to open file from command line:\n" + target;
+            MessageBoxA(hMainWnd_, msg.c_str(), kAppTitle, MB_ICONWARNING);
+            return;
+        }
+        std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        filePath_ = target;
+        dirty_ = false;
+        setEditorText(normalizeToCrlf(raw), true);
+    }
+
+    void fileOpen() {
+        if (!confirmDiscardChanges()) {
+            return;
+        }
+        char path[MAX_PATH] = {0};
+        OPENFILENAMEA ofn;
+        ZeroMemory(&ofn, sizeof(ofn));
+        ofn.lStructSize  = sizeof(ofn);
+        ofn.hwndOwner    = hMainWnd_;
+        ofn.lpstrFilter  = "Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFile    = path;
+        ofn.nMaxFile     = MAX_PATH;
+        ofn.Flags        = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+
+        if (!GetOpenFileNameA(&ofn)) {
+            return;
+        }
+
+        std::ifstream ifs(path, std::ios::binary);
+        if (!ifs) {
+            MessageBoxA(hMainWnd_, "Failed to open file.", kAppTitle, MB_ICONERROR);
+            return;
+        }
+        std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        filePath_ = path;
+        dirty_ = false;
+        setEditorText(normalizeToCrlf(raw), true);
+        updateTitle();
+    }
+
+    bool fileSave(bool saveAs) {
+        std::string target = filePath_;
+        if (saveAs || target.empty()) {
+            char path[MAX_PATH] = {0};
+            if (!target.empty() && target.size() < MAX_PATH) {
+                std::copy(target.begin(), target.end(), path);
+            }
+            OPENFILENAMEA ofn;
+            ZeroMemory(&ofn, sizeof(ofn));
+            ofn.lStructSize  = sizeof(ofn);
+            ofn.hwndOwner    = hMainWnd_;
+            ofn.lpstrFilter  = "Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0";
+            ofn.lpstrFile    = path;
+            ofn.nMaxFile     = MAX_PATH;
+            ofn.lpstrDefExt  = "txt";
+            ofn.Flags        = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+
+            if (!GetSaveFileNameA(&ofn)) {
+                return false;
+            }
+            target = path;
+        }
+
+        std::string text = normalizeToCrlf(getEditorText());
+        std::ofstream ofs(target.c_str(), std::ios::binary);
+        if (!ofs) {
+            MessageBoxA(hMainWnd_, "Failed to save file.", kAppTitle, MB_ICONERROR);
+            return false;
+        }
+        ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+        filePath_ = target;
+        dirty_ = false;
+        updateTitle();
+        return true;
+    }
+
+    void updateTitle() {
+        std::string name = "Untitled";
+        if (!filePath_.empty()) {
+            size_t slash = filePath_.find_last_of("\\/");
+            name = (slash == std::string::npos) ? filePath_ : filePath_.substr(slash + 1);
+        }
+        std::string title = name;
+        if (dirty_) {
+            title += "*";
+        }
+        title += " - ";
+        title += kAppTitle;
+        SetWindowTextA(hMainWnd_, title.c_str());
+    }
+
+    void openGoToDialog() {
+        DialogBoxParamA(
+            hInstance_,
+            MAKEINTRESOURCEA(IDD_GOTO),
+            hMainWnd_,
+            EditorApp::goToDlgProc,
+            reinterpret_cast<LPARAM>(this)
+        );
+    }
+
+    static INT_PTR CALLBACK goToDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+        EditorApp* self = reinterpret_cast<EditorApp*>(GetWindowLongPtrA(hDlg, GWLP_USERDATA));
+        if (msg == WM_INITDIALOG) {
+            self = reinterpret_cast<EditorApp*>(lParam);
+            SetWindowLongPtrA(hDlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            DWORD line = static_cast<DWORD>(SendMessageA(self->hEditWnd_, EM_LINEFROMCHAR, static_cast<WPARAM>(-1), 0)) + 1;
+            SetDlgItemInt(hDlg, IDC_GOTO_EDIT, line, FALSE);
+            return TRUE;
+        }
+        if (msg == WM_COMMAND) {
+            WORD id = LOWORD(wParam);
+            if (id == IDOK && self) {
+                BOOL ok = FALSE;
+                UINT lineNum = GetDlgItemInt(hDlg, IDC_GOTO_EDIT, &ok, FALSE);
+                if (ok && lineNum > 0) {
+                    int idx = static_cast<int>(SendMessageA(self->hEditWnd_, EM_LINEINDEX, static_cast<WPARAM>(lineNum - 1), 0));
+                    if (idx >= 0) {
+                        self->setSelection(static_cast<DWORD>(idx), static_cast<DWORD>(idx));
+                    }
+                }
+                EndDialog(hDlg, IDOK);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(hDlg, IDCANCEL);
+                return TRUE;
+            }
+        }
+        return FALSE;
+    }
+
+    void openFindDialog() {
+        if (hFindDlg_) {
+            SetFocus(hFindDlg_);
+            return;
+        }
+        hFindDlg_ = CreateDialogParamA(
+            hInstance_,
+            MAKEINTRESOURCEA(IDD_FIND),
+            hMainWnd_,
+            EditorApp::findDlgProc,
+            reinterpret_cast<LPARAM>(this)
+        );
+        if (hFindDlg_) {
+            ShowWindow(hFindDlg_, SW_SHOW);
+        }
+    }
+
+    static INT_PTR CALLBACK findDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+        EditorApp* self = reinterpret_cast<EditorApp*>(GetWindowLongPtrA(hDlg, GWLP_USERDATA));
+        if (msg == WM_INITDIALOG) {
+            self = reinterpret_cast<EditorApp*>(lParam);
+            SetWindowLongPtrA(hDlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            SetDlgItemTextA(hDlg, IDC_FIND_EDIT, self->lastFind_.c_str());
+            return TRUE;
+        }
+        if (msg == WM_COMMAND && self) {
+            WORD id = LOWORD(wParam);
+            char buf[512] = {0};
+            GetDlgItemTextA(hDlg, IDC_FIND_EDIT, buf, sizeof(buf));
+            self->lastFind_ = buf;
+
+            if (id == IDC_FIND_NEXT) {
+                self->findNext(self->lastFind_);
+                return TRUE;
+            }
+            if (id == IDC_FIND_PREV) {
+                self->findPrev(self->lastFind_);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                DestroyWindow(hDlg);
+                self->hFindDlg_ = NULL;
+                return TRUE;
+            }
+        }
+        if (msg == WM_CLOSE) {
+            DestroyWindow(hDlg);
+            if (self) self->hFindDlg_ = NULL;
+            return TRUE;
+        }
+        return FALSE;
+    }
+
+    void openReplaceDialog() {
+        if (hReplaceDlg_) {
+            SetFocus(hReplaceDlg_);
+            return;
+        }
+        hReplaceDlg_ = CreateDialogParamA(
+            hInstance_,
+            MAKEINTRESOURCEA(IDD_REPLACE),
+            hMainWnd_,
+            EditorApp::replaceDlgProc,
+            reinterpret_cast<LPARAM>(this)
+        );
+        if (hReplaceDlg_) {
+            ShowWindow(hReplaceDlg_, SW_SHOW);
+        }
+    }
+
+    static INT_PTR CALLBACK replaceDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+        EditorApp* self = reinterpret_cast<EditorApp*>(GetWindowLongPtrA(hDlg, GWLP_USERDATA));
+        if (msg == WM_INITDIALOG) {
+            self = reinterpret_cast<EditorApp*>(lParam);
+            SetWindowLongPtrA(hDlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+            SetDlgItemTextA(hDlg, IDC_REPLACE_FIND, self->lastFind_.c_str());
+            SetDlgItemTextA(hDlg, IDC_REPLACE_WITH, self->lastReplace_.c_str());
+            return TRUE;
+        }
+        if (msg == WM_COMMAND && self) {
+            WORD id = LOWORD(wParam);
+            char findBuf[512] = {0};
+            char repBuf[512]  = {0};
+            GetDlgItemTextA(hDlg, IDC_REPLACE_FIND, findBuf, sizeof(findBuf));
+            GetDlgItemTextA(hDlg, IDC_REPLACE_WITH, repBuf, sizeof(repBuf));
+            self->lastFind_ = findBuf;
+            self->lastReplace_ = repBuf;
+
+            if (id == IDC_REPLACE_NEXT) {
+                self->searchDir_ = 1;
+                self->findNext(self->lastFind_);
+                return TRUE;
+            }
+            if (id == IDC_REPLACE_PREV) {
+                self->searchDir_ = -1;
+                self->findPrev(self->lastFind_);
+                return TRUE;
+            }
+            if (id == IDC_REPLACE_ONE) {
+                self->replaceCurrent(self->lastFind_, self->lastReplace_);
+                return TRUE;
+            }
+            if (id == IDC_REPLACE_ALL) {
+                self->replaceAll(self->lastFind_, self->lastReplace_);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                DestroyWindow(hDlg);
+                self->hReplaceDlg_ = NULL;
+                return TRUE;
+            }
+        }
+        if (msg == WM_CLOSE) {
+            DestroyWindow(hDlg);
+            if (self) self->hReplaceDlg_ = NULL;
+            return TRUE;
+        }
+        return FALSE;
+    }
+
+    bool findNext(const std::string& needle) {
+        if (needle.empty()) {
+            return false;
+        }
+        std::string hay = toLowerAscii(getEditorText());
+        std::string ndl = toLowerAscii(needle);
+        DWORD selStart = 0, selEnd = 0;
+        getSelection(selStart, selEnd);
+
+        size_t pos = hay.find(ndl, static_cast<size_t>(selEnd));
+        if (pos == std::string::npos) {
+            pos = hay.find(ndl, 0);
+        }
+        if (pos == std::string::npos) {
+            MessageBoxA(hMainWnd_, "Text not found.", kAppTitle, MB_ICONINFORMATION);
+            return false;
+        }
+        setSelection(static_cast<DWORD>(pos), static_cast<DWORD>(pos + needle.size()));
+        return true;
+    }
+
+    bool findPrev(const std::string& needle) {
+        if (needle.empty()) {
+            return false;
+        }
+        std::string hay = toLowerAscii(getEditorText());
+        std::string ndl = toLowerAscii(needle);
+        DWORD selStart = 0, selEnd = 0;
+        getSelection(selStart, selEnd);
+
+        size_t searchEnd = (selStart > 0) ? static_cast<size_t>(selStart - 1) : 0;
+        size_t pos = hay.rfind(ndl, searchEnd);
+        if (pos == std::string::npos) {
+            pos = hay.rfind(ndl);
+        }
+        if (pos == std::string::npos) {
+            MessageBoxA(hMainWnd_, "Text not found.", kAppTitle, MB_ICONINFORMATION);
+            return false;
+        }
+        setSelection(static_cast<DWORD>(pos), static_cast<DWORD>(pos + needle.size()));
+        return true;
+    }
+
+    void replaceCurrent(const std::string& needle, const std::string& replacement) {
+        if (needle.empty()) {
+            return;
+        }
+        std::string text = getEditorText();
+        DWORD selStart = 0, selEnd = 0;
+        getSelection(selStart, selEnd);
+
+        std::string selected = (selEnd >= selStart) ? text.substr(selStart, selEnd - selStart) : std::string();
+        if (toLowerAscii(selected) == toLowerAscii(needle)) {
+            std::string repCrlf = normalizeToCrlf(replacement);
+            std::string nextText = text.substr(0, selStart) + repCrlf + text.substr(selEnd);
+            setEditorText(nextText, false);
+            dirty_ = true;
+            pushUndoSnapshot();
+            updateTitle();
+            setSelection(selStart, static_cast<DWORD>(selStart + repCrlf.size()));
+        }
+        if (searchDir_ < 0) {
+            findPrev(needle);
+        } else {
+            findNext(needle);
+        }
+    }
+
+    void replaceAll(const std::string& needle, const std::string& replacement) {
+        if (needle.empty()) {
+            return;
+        }
+        std::string text = getEditorText();
+        std::string hayLower = toLowerAscii(text);
+        std::string ndlLower = toLowerAscii(needle);
+        std::string repCrlf  = normalizeToCrlf(replacement);
+
+        std::string out;
+        size_t pos = 0;
+        size_t count = 0;
+        while (true) {
+            size_t found = hayLower.find(ndlLower, pos);
+            if (found == std::string::npos) {
+                out.append(text, pos, text.size() - pos);
+                break;
+            }
+            out.append(text, pos, found - pos);
+            out.append(repCrlf);
+            pos = found + needle.size();
+            ++count;
+        }
+
+        if (count > 0) {
+            setEditorText(out, false);
+            dirty_ = true;
+            pushUndoSnapshot();
+            updateTitle();
+        }
+        char msg[128];
+        wsprintfA(msg, "Replaced %u occurrence(s).", static_cast<unsigned int>(count));
+        MessageBoxA(hMainWnd_, msg, kAppTitle, MB_ICONINFORMATION);
+    }
 };
 
-static std::string getExePath() {
-    char buf[MAX_PATH] = { 0 };
-    DWORD len = GetModuleFileNameA(NULL, buf, MAX_PATH);
-    return (len > 0) ? std::string(buf, len) : std::string();
-}
-
-static bool writeRegString(HKEY root, const char* subKey, const char* valueName, const std::string& data) {
-    HKEY hKey = NULL;
-    if (RegCreateKeyExA(root, subKey, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, NULL) != ERROR_SUCCESS) return false;
-    LONG rc = RegSetValueExA(hKey, valueName, 0, REG_SZ, reinterpret_cast<const BYTE*>(data.c_str()), static_cast<DWORD>(data.size() + 1));
-    RegCloseKey(hKey);
-    return rc == ERROR_SUCCESS;
-}
-
-static bool deleteKeyRecursive(HKEY root, const char* subKey) {
-    HKEY hKey = NULL;
-    if (RegOpenKeyExA(root, subKey, 0, KEY_READ | KEY_WRITE, &hKey) != ERROR_SUCCESS) return false;
-    char childName[256]; DWORD childLen = 0;
-    while (true) {
-        childLen = sizeof(childName);
-        LONG rc = RegEnumKeyExA(hKey, 0, childName, &childLen, NULL, NULL, NULL, NULL);
-        if (rc == ERROR_NO_MORE_ITEMS) break;
-        if (rc != ERROR_SUCCESS) { RegCloseKey(hKey); return false; }
-        std::string childPath = std::string(subKey) + "\\" + childName;
-        if (!deleteKeyRecursive(root, childPath.c_str())) { RegCloseKey(hKey); return false; }
-    }
-    RegCloseKey(hKey);
-    return RegDeleteKeyA(root, subKey) == ERROR_SUCCESS;
-}
-
-static void deleteValueIfPresent(HKEY root, const char* subKey, const char* valueName) {
-    HKEY hKey = NULL;
-    if (RegOpenKeyExA(root, subKey, 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
-        RegDeleteValueA(hKey, valueName);
-        RegCloseKey(hKey);
-    }
-}
-
-static bool registerBteApp(const std::vector<std::string>& exts) {
-    std::string exePath = getExePath();
-    if (exePath.empty()) return false;
-    const char* progId = "BTE.TextEditor";
-    std::string openCmd = "\"" + exePath + "\" \"%1\"";
-    writeRegString(HKEY_CURRENT_USER, "Software\\Classes\\BTE.TextEditor", NULL, "BTE Text Editor");
-    writeRegString(HKEY_CURRENT_USER, "Software\\Classes\\BTE.TextEditor\\DefaultIcon", NULL, exePath + ",0");
-    writeRegString(HKEY_CURRENT_USER, "Software\\Classes\\BTE.TextEditor\\shell\\open\\command", NULL, openCmd);
-    writeRegString(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\bte.exe", NULL, exePath);
-    writeRegString(HKEY_CURRENT_USER, "Software\\RegisteredApplications", "BTE", "Software\\BTE\\Capabilities");
-    writeRegString(HKEY_CURRENT_USER, "Software\\BTE\\Capabilities", "ApplicationName", "BTE Text Editor");
-    writeRegString(HKEY_CURRENT_USER, "Software\\BTE\\Capabilities", "ApplicationDescription", "Console text editor");
-    for (size_t i = 0; i < exts.size(); ++i) {
-        const std::string& ext = exts[i];
-        if (ext.empty() || ext[0] != '.') continue;
-        writeRegString(HKEY_CURRENT_USER, "Software\\BTE\\Capabilities\\FileAssociations", ext.c_str(), progId);
-        std::string openWithKey = "Software\\Classes\\" + ext + "\\OpenWithProgids";
-        writeRegString(HKEY_CURRENT_USER, openWithKey.c_str(), progId, "");
-    }
-    return true;
-}
-
-static bool unregisterBteApp(const std::vector<std::string>& exts) {
-    const char* progId = "BTE.TextEditor";
-    deleteKeyRecursive(HKEY_CURRENT_USER, "Software\\Classes\\BTE.TextEditor");
-    deleteKeyRecursive(HKEY_CURRENT_USER, "Software\\BTE");
-    deleteKeyRecursive(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\bte.exe");
-    deleteValueIfPresent(HKEY_CURRENT_USER, "Software\\RegisteredApplications", "BTE");
-    for (size_t i = 0; i < exts.size(); ++i) {
-        const std::string& ext = exts[i];
-        if (ext.empty() || ext[0] != '.') continue;
-        std::string openWithKey = "Software\\Classes\\" + ext + "\\OpenWithProgids";
-        deleteValueIfPresent(HKEY_CURRENT_USER, openWithKey.c_str(), progId);
-    }
-    return true;
-}
-
-int main(int argc, char* argv[]) {
-    if (argc >= 2 && std::strcmp(argv[1], "--register") == 0) {
-        std::vector<std::string> exts;
-        if (argc == 2) { exts.push_back(".txt"); exts.push_back(".log"); exts.push_back(".cpp"); exts.push_back(".c"); exts.push_back(".h"); }
-        else { for (int i = 2; i < argc; ++i) exts.push_back(argv[i]); }
-        bool ok = registerBteApp(exts);
-        std::printf("%s\n", ok ? "Registered BTE Text Editor." : "Registration failed.");
-        return ok ? 0 : 1;
-    }
-    if (argc >= 2 && std::strcmp(argv[1], "--unregister") == 0) {
-        std::vector<std::string> exts;
-        if (argc == 2) { exts.push_back(".txt"); exts.push_back(".log"); exts.push_back(".cpp"); exts.push_back(".c"); exts.push_back(".h"); }
-        else { for (int i = 2; i < argc; ++i) exts.push_back(argv[i]); }
-        bool ok = unregisterBteApp(exts);
-        std::printf("%s\n", ok ? "Unregistered BTE Text Editor." : "Unregister completed with warnings.");
-        return ok ? 0 : 1;
-    }
-    Editor editor;
-    return editor.run(argc, argv);
+int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int nCmdShow) {
+    EditorApp app(lpCmdLine ? lpCmdLine : "");
+    return app.run(hInstance, nCmdShow);
 }
