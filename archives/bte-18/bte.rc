@@ -1,0 +1,107 @@
+#include <windows.h>
+
+#define IDI_APP_ICON 101
+#define IDR_MAINMENU 102
+#define IDD_GOTO     103
+#define IDD_FIND     104
+#define IDD_REPLACE  105
+
+#define IDC_GOTO_EDIT      201
+#define IDC_FIND_EDIT      202
+#define IDC_FIND_NEXT      203
+#define IDC_FIND_PREV      204
+#define IDC_REPLACE_FIND   205
+#define IDC_REPLACE_WITH   206
+#define IDC_REPLACE_NEXT   207
+#define IDC_REPLACE_PREV   208
+#define IDC_REPLACE_ONE    209
+#define IDC_REPLACE_ALL    210
+
+#define IDM_FILE_NEW       1001
+#define IDM_FILE_OPEN      1002
+#define IDM_FILE_SAVE      1003
+#define IDM_FILE_SAVEAS    1004
+#define IDM_FILE_EXIT      1005
+
+#define IDM_EDIT_UNDO      1101
+#define IDM_EDIT_REDO      1102
+#define IDM_EDIT_CUT       1103
+#define IDM_EDIT_COPY      1104
+#define IDM_EDIT_PASTE     1105
+#define IDM_EDIT_SELECTALL 1106
+#define IDM_EDIT_INDENT    1107
+#define IDM_EDIT_UNINDENT  1108
+#define IDM_EDIT_GOTO      1109
+#define IDM_EDIT_FIND      1110
+#define IDM_EDIT_REPLACE   1111
+
+IDI_APP_ICON ICON "icon.ico"
+
+IDR_MAINMENU MENU
+BEGIN
+    POPUP "&File"
+    BEGIN
+        MENUITEM "&New\tCtrl+N",        IDM_FILE_NEW
+        MENUITEM "&Open...\tCtrl+O",     IDM_FILE_OPEN
+        MENUITEM "&Save\tCtrl+S",        IDM_FILE_SAVE
+        MENUITEM "Save &As...",          IDM_FILE_SAVEAS
+        MENUITEM SEPARATOR
+        MENUITEM "E&xit\tCtrl+Q",        IDM_FILE_EXIT
+    END
+    POPUP "&Edit"
+    BEGIN
+        MENUITEM "&Undo\tCtrl+Z",        IDM_EDIT_UNDO
+        MENUITEM "&Redo\tCtrl+Y",        IDM_EDIT_REDO
+        MENUITEM SEPARATOR
+        MENUITEM "Cu&t\tCtrl+X",         IDM_EDIT_CUT
+        MENUITEM "&Copy\tCtrl+C",        IDM_EDIT_COPY
+        MENUITEM "&Paste\tCtrl+V",       IDM_EDIT_PASTE
+        MENUITEM "Select &All\tCtrl+A",  IDM_EDIT_SELECTALL
+        MENUITEM SEPARATOR
+        MENUITEM "&Indent\tTab",         IDM_EDIT_INDENT
+        MENUITEM "&Unindent\tShift+Tab", IDM_EDIT_UNINDENT
+        MENUITEM SEPARATOR
+        MENUITEM "&Go To Line...\tCtrl+G", IDM_EDIT_GOTO
+        MENUITEM "&Find...\tCtrl+F",     IDM_EDIT_FIND
+        MENUITEM "&Replace...\tCtrl+R",  IDM_EDIT_REPLACE
+    END
+END
+
+IDD_GOTO DIALOG 32, 32, 180, 62
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Go To Line"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT           "Line number:", -1, 10, 12, 60, 10
+    EDITTEXT        IDC_GOTO_EDIT, 72, 10, 96, 14, ES_AUTOHSCROLL | ES_NUMBER
+    DEFPUSHBUTTON   "OK", IDOK, 66, 38, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 120, 38, 50, 14
+END
+
+IDD_FIND DIALOG 32, 32, 240, 74
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Find"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT           "Find what:", -1, 10, 12, 50, 10
+    EDITTEXT        IDC_FIND_EDIT, 62, 10, 168, 14, ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "Find Next", IDC_FIND_NEXT, 62, 34, 54, 14
+    PUSHBUTTON      "Find Prev", IDC_FIND_PREV, 120, 34, 54, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 178, 34, 52, 14
+END
+
+IDD_REPLACE DIALOG 32, 32, 250, 98
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Replace"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT           "Find what:", -1, 10, 12, 54, 10
+    EDITTEXT        IDC_REPLACE_FIND, 68, 10, 170, 14, ES_AUTOHSCROLL
+    LTEXT           "Replace with:", -1, 10, 30, 54, 10
+    EDITTEXT        IDC_REPLACE_WITH, 68, 28, 170, 14, ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "Find Next", IDC_REPLACE_NEXT, 12, 54, 72, 14
+    PUSHBUTTON      "Find Prev", IDC_REPLACE_PREV, 90, 54, 72, 14
+    PUSHBUTTON      "Replace", IDC_REPLACE_ONE, 168, 54, 70, 14
+    PUSHBUTTON      "Replace All", IDC_REPLACE_ALL, 90, 74, 72, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 168, 74, 70, 14
+END
