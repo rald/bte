@@ -238,16 +238,8 @@ private:
                 }
                 return 0;
             }
-            if (msg == WM_CHAR && (wParam == '\t' || wParam == '\r')) {
+            if (msg == WM_CHAR && wParam == '\t') {
                 return 0;
-            }
-            if (msg == WM_KEYDOWN && wParam == VK_RETURN) {
-                bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-                bool alt  = (GetKeyState(VK_MENU) & 0x8000) != 0;
-                if (!ctrl && !alt) {
-                    self->editAutoIndent();
-                    return 0;
-                }
             }
             if (msg == WM_NCDESTROY) {
                 RemovePropA(hWnd, "BteAppPtr");
@@ -611,94 +603,6 @@ private:
             }
             setSelection(static_cast<DWORD>(newStart), static_cast<DWORD>(newEnd));
         }
-    }
-
-    static bool isIndentChar(char c) {
-        return c == '\t' || c == ' ';
-    }
-
-    static size_t prevNonSpace(const std::string& text, size_t pos, size_t minPos) {
-        while (pos > minPos && isIndentChar(text[pos - 1])) {
-            --pos;
-        }
-        return pos;
-    }
-
-    static size_t nextNonSpace(const std::string& text, size_t pos, size_t maxPos) {
-        while (pos < maxPos && isIndentChar(text[pos])) {
-            ++pos;
-        }
-        return pos;
-    }
-
-    void editAutoIndent() {
-        std::string text = getEditorText();
-        DWORD selStart = 0, selEnd = 0;
-        getSelection(selStart, selEnd);
-
-        size_t start = static_cast<size_t>(selStart < selEnd ? selStart : selEnd);
-        size_t end   = static_cast<size_t>(selStart > selEnd ? selStart : selEnd);
-        if (start > text.size()) start = text.size();
-        if (end   > text.size()) end   = text.size();
-
-        size_t lineStart = text.rfind('\n', start > 0 ? start - 1 : 0);
-        lineStart = (lineStart == std::string::npos) ? 0 : lineStart + 1;
-
-        size_t lineEnd = text.find('\n', end);
-        if (lineEnd == std::string::npos) {
-            lineEnd = text.size();
-        }
-
-        size_t indentEnd = lineStart;
-        while (indentEnd < lineEnd && isIndentChar(text[indentEnd])) {
-            ++indentEnd;
-        }
-        std::string baseIndent = text.substr(lineStart, indentEnd - lineStart);
-
-        // Trim trailing '\r' before newline if present for content inspection.
-        size_t contentEnd = lineEnd;
-        if (contentEnd > lineStart && text[contentEnd - 1] == '\r') {
-            --contentEnd;
-        }
-
-        size_t beforeTrim = prevNonSpace(text, start, lineStart);
-        size_t afterTrim  = nextNonSpace(text, end, contentEnd);
-
-        bool lineBeforeCaretIsBlank = (beforeTrim == lineStart);
-        bool opensBrace = (beforeTrim > lineStart && text[beforeTrim - 1] == '{');
-        bool closesBraceAfter = (afterTrim < contentEnd && text[afterTrim] == '}');
-
-        std::string nextIndent = baseIndent;
-        if (lineBeforeCaretIsBlank && start >= contentEnd) {
-            nextIndent.clear();
-        }
-        if (opensBrace) {
-            nextIndent.push_back('\t');
-        }
-
-        // If splitting "{ ... }" with caret between '{' and '}', place closing '}' on its own line.
-        if (opensBrace && closesBraceAfter) {
-            std::string insertion = "\r\n" + nextIndent + "\r\n" + baseIndent;
-            size_t caretOffset = 2 + nextIndent.size(); // after "\r\n" + nextIndent
-
-            std::string nextText = text.substr(0, start) + insertion + text.substr(end);
-            setEditorText(nextText, false);
-            dirty_ = true;
-            pushUndoSnapshot();
-            updateTitle();
-            DWORD caretPos = static_cast<DWORD>(start + caretOffset);
-            setSelection(caretPos, caretPos);
-            return;
-        }
-
-        std::string insertion = "\r\n" + nextIndent;
-        std::string nextText = text.substr(0, start) + insertion + text.substr(end);
-        setEditorText(nextText, false);
-        dirty_ = true;
-        pushUndoSnapshot();
-        updateTitle();
-        DWORD caretPos = static_cast<DWORD>(start + insertion.size());
-        setSelection(caretPos, caretPos);
     }
 
     bool confirmDiscardChanges() {
