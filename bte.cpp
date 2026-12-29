@@ -50,6 +50,9 @@ enum ResourceIds {
 const char* kWndClassName = "BteEditorWindowClass";
 const char* kAppTitle     = "BTE - Minimalist Notepad";
 
+const COLORREF kDarkBgColor   = RGB(30, 30, 30);
+const COLORREF kDarkTextColor = RGB(212, 212, 212);
+
 std::string toLowerAscii(const std::string& s) {
     std::string out(s);
     for (size_t i = 0; i < out.size(); ++i) {
@@ -91,6 +94,7 @@ public:
           hEditWnd_(NULL),
           origEditProc_(NULL),
           hFont_(NULL),
+          hDarkBrush_(NULL),
           hFindDlg_(NULL),
           hReplaceDlg_(NULL),
           cmdLine_(cmdLine),
@@ -103,6 +107,10 @@ public:
         if (hFont_) {
             DeleteObject(hFont_);
             hFont_ = NULL;
+        }
+        if (hDarkBrush_) {
+            DeleteObject(hDarkBrush_);
+            hDarkBrush_ = NULL;
         }
     }
 
@@ -164,6 +172,7 @@ private:
     HWND hEditWnd_;
     WNDPROC origEditProc_;
     HFONT hFont_;
+    HBRUSH hDarkBrush_;
     HWND hFindDlg_;
     HWND hReplaceDlg_;
     std::string cmdLine_;
@@ -256,6 +265,18 @@ private:
                 createEditControl(hWnd);
                 pushUndoSnapshot();
                 return 0;
+
+            case WM_CTLCOLOREDIT:
+                if (reinterpret_cast<HWND>(lParam) == hEditWnd_) {
+                    HDC hdc = reinterpret_cast<HDC>(wParam);
+                    SetTextColor(hdc, kDarkTextColor);
+                    SetBkColor(hdc, kDarkBgColor);
+                    if (!hDarkBrush_) {
+                        hDarkBrush_ = CreateSolidBrush(kDarkBgColor);
+                    }
+                    return reinterpret_cast<LRESULT>(hDarkBrush_);
+                }
+                break;
 
             case WM_SIZE:
                 if (hEditWnd_) {
@@ -418,7 +439,7 @@ private:
     }
 
     void setSelection(DWORD start, DWORD end) {
-        SendMessageA(hEditWnd_, EM_SETSEL, static_cast<WPARAM>(start), static_cast<LPARAM>(end));
+        SendMessageA(hEditWnd_, EM_SETSEL, static_cast<WPARAM>(start), static_cast<WPARAM>(end));
         SendMessageA(hEditWnd_, EM_SCROLLCARET, 0, 0);
     }
 
@@ -592,52 +613,92 @@ private:
         }
     }
 
+    static bool isIndentChar(char c) {
+        return c == '\t' || c == ' ';
+    }
+
+    static size_t prevNonSpace(const std::string& text, size_t pos, size_t minPos) {
+        while (pos > minPos && isIndentChar(text[pos - 1])) {
+            --pos;
+        }
+        return pos;
+    }
+
+    static size_t nextNonSpace(const std::string& text, size_t pos, size_t maxPos) {
+        while (pos < maxPos && isIndentChar(text[pos])) {
+            ++pos;
+        }
+        return pos;
+    }
+
     void editAutoIndent() {
         std::string text = getEditorText();
         DWORD selStart = 0, selEnd = 0;
         getSelection(selStart, selEnd);
 
-        size_t anchor = static_cast<size_t>(selStart < selEnd ? selStart : selEnd);
-        if (anchor > text.size()) {
-            anchor = text.size();
-        }
+        size_t start = static_cast<size_t>(selStart < selEnd ? selStart : selEnd);
+        size_t end   = static_cast<size_t>(selStart > selEnd ? selStart : selEnd);
+        if (start > text.size()) start = text.size();
+        if (end   > text.size()) end   = text.size();
 
-        size_t lineStart = text.rfind('\n', anchor > 0 ? anchor - 1 : 0);
+        size_t lineStart = text.rfind('\n', start > 0 ? start - 1 : 0);
         lineStart = (lineStart == std::string::npos) ? 0 : lineStart + 1;
 
-        size_t lineEnd = text.find('\n', anchor);
+        size_t lineEnd = text.find('\n', end);
         if (lineEnd == std::string::npos) {
             lineEnd = text.size();
         }
 
         size_t indentEnd = lineStart;
-        while (indentEnd < lineEnd && (text[indentEnd] == '\t' || text[indentEnd] == ' ')) {
+        while (indentEnd < lineEnd && isIndentChar(text[indentEnd])) {
             ++indentEnd;
         }
-        std::string indent = text.substr(lineStart, indentEnd - lineStart);
+        std::string baseIndent = text.substr(lineStart, indentEnd - lineStart);
 
-        // If the line before the caret is only indentation, do not carry it forward.
-        if (indentEnd == lineEnd && anchor >= lineEnd) {
-            indent.clear();
+        // Trim trailing '\r' before newline if present for content inspection.
+        size_t contentEnd = lineEnd;
+        if (contentEnd > lineStart && text[contentEnd - 1] == '\r') {
+            --contentEnd;
         }
 
-        // Check if the character immediately before the selection is '{' for one extra tab.
-        size_t checkPos = anchor;
-        while (checkPos > lineStart && (text[checkPos - 1] == ' ' || text[checkPos - 1] == '\t')) {
-            --checkPos;
+        size_t beforeTrim = prevNonSpace(text, start, lineStart);
+        size_t afterTrim  = nextNonSpace(text, end, contentEnd);
+
+        bool lineBeforeCaretIsBlank = (beforeTrim == lineStart);
+        bool opensBrace = (beforeTrim > lineStart && text[beforeTrim - 1] == '{');
+        bool closesBraceAfter = (afterTrim < contentEnd && text[afterTrim] == '}');
+
+        std::string nextIndent = baseIndent;
+        if (lineBeforeCaretIsBlank && start >= contentEnd) {
+            nextIndent.clear();
         }
-        if (checkPos > lineStart && text[checkPos - 1] == '{') {
-            indent.push_back('\t');
+        if (opensBrace) {
+            nextIndent.push_back('\t');
         }
 
-        std::string insertion = "\r\n" + indent;
+        // If splitting "{ ... }" with caret between '{' and '}', place closing '}' on its own line.
+        if (opensBrace && closesBraceAfter) {
+            std::string insertion = "\r\n" + nextIndent + "\r\n" + baseIndent;
+            size_t caretOffset = 2 + nextIndent.size(); // after "\r\n" + nextIndent
 
-        suppressChange_ = true;
-        SendMessageA(hEditWnd_, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(insertion.c_str()));
-        suppressChange_ = false;
+            std::string nextText = text.substr(0, start) + insertion + text.substr(end);
+            setEditorText(nextText, false);
+            dirty_ = true;
+            pushUndoSnapshot();
+            updateTitle();
+            DWORD caretPos = static_cast<DWORD>(start + caretOffset);
+            setSelection(caretPos, caretPos);
+            return;
+        }
+
+        std::string insertion = "\r\n" + nextIndent;
+        std::string nextText = text.substr(0, start) + insertion + text.substr(end);
+        setEditorText(nextText, false);
         dirty_ = true;
         pushUndoSnapshot();
         updateTitle();
+        DWORD caretPos = static_cast<DWORD>(start + insertion.size());
+        setSelection(caretPos, caretPos);
     }
 
     bool confirmDiscardChanges() {

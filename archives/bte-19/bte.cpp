@@ -50,6 +50,9 @@ enum ResourceIds {
 const char* kWndClassName = "BteEditorWindowClass";
 const char* kAppTitle     = "BTE - Minimalist Notepad";
 
+const COLORREF kDarkBgColor   = RGB(30, 30, 30);
+const COLORREF kDarkTextColor = RGB(212, 212, 212);
+
 std::string toLowerAscii(const std::string& s) {
     std::string out(s);
     for (size_t i = 0; i < out.size(); ++i) {
@@ -91,6 +94,7 @@ public:
           hEditWnd_(NULL),
           origEditProc_(NULL),
           hFont_(NULL),
+          hDarkBrush_(NULL),
           hFindDlg_(NULL),
           hReplaceDlg_(NULL),
           cmdLine_(cmdLine),
@@ -103,6 +107,10 @@ public:
         if (hFont_) {
             DeleteObject(hFont_);
             hFont_ = NULL;
+        }
+        if (hDarkBrush_) {
+            DeleteObject(hDarkBrush_);
+            hDarkBrush_ = NULL;
         }
     }
 
@@ -164,6 +172,7 @@ private:
     HWND hEditWnd_;
     WNDPROC origEditProc_;
     HFONT hFont_;
+    HBRUSH hDarkBrush_;
     HWND hFindDlg_;
     HWND hReplaceDlg_;
     std::string cmdLine_;
@@ -256,6 +265,18 @@ private:
                 createEditControl(hWnd);
                 pushUndoSnapshot();
                 return 0;
+
+            case WM_CTLCOLOREDIT:
+                if (reinterpret_cast<HWND>(lParam) == hEditWnd_) {
+                    HDC hdc = reinterpret_cast<HDC>(wParam);
+                    SetTextColor(hdc, kDarkTextColor);
+                    SetBkColor(hdc, kDarkBgColor);
+                    if (!hDarkBrush_) {
+                        hDarkBrush_ = CreateSolidBrush(kDarkBgColor);
+                    }
+                    return reinterpret_cast<LRESULT>(hDarkBrush_);
+                }
+                break;
 
             case WM_SIZE:
                 if (hEditWnd_) {
@@ -418,7 +439,7 @@ private:
     }
 
     void setSelection(DWORD start, DWORD end) {
-        SendMessageA(hEditWnd_, EM_SETSEL, static_cast<WPARAM>(start), static_cast<LPARAM>(end));
+        SendMessageA(hEditWnd_, EM_SETSEL, static_cast<WPARAM>(start), static_cast<WPARAM>(end));
         SendMessageA(hEditWnd_, EM_SCROLLCARET, 0, 0);
     }
 
